@@ -91,7 +91,14 @@ MISSED src/lib.rs:11:28: replace || with && in check_collect
 MISSED src/lib.rs:11:48: replace || with && in check_collect
 ```
 
-The two misses are real gaps: each bad-since test breaks more than one condition at once. W10 needs one test per condition. In the same crate, `Since::partial_cmp` returned `Some(Equal)` for a since with reserved bit 56 set (`flags_is_valid() == false`), so the Lock must call `flags_is_valid()` itself.
+The two misses are real gaps: each bad-since test breaks more than one condition at once. W10 needs one test per condition.
+
+**Follow-up (same day).** The misses have a precise cause. When `period_since` in the args is a valid relative since, the check `s.flags() != p.flags()` already implies (a) `flags_is_valid` and (b) `is_relative`. So (a) and (b) only matter when the **args themselves are malformed**, which a lock cannot reject at creation. Two tests for exactly that case (`period_absolute_in_args`: an absolute period would let a keeper charge back to back; `period_reserved_bits_in_args`), plus the `check_close` prototype below with the same two tests:
+
+```
+cargo test        -> test result: ok. 23 passed
+cargo mutants     -> 24 mutants tested in 9s: 24 caught
+``` In the same crate, `Since::partial_cmp` returned `Some(Equal)` for a since with reserved bit 56 set (`flags_is_valid() == false`), so the Lock must call `flags_is_valid()` itself.
 
 Occupied capacity (CCC `CellOutput.occupiedSize`): vault with 80-byte args = 121 bytes; secp256k1 payout = 61; xUDT vault (32-byte type args + 16-byte amount) = 202; xUDT payout to a secp256k1 lock = 142.
 
@@ -138,3 +145,48 @@ xUDT accepts an exact split **and a burn**, and rejects only inflation, both wit
 Occupied capacity (CCC `CellOutput.occupiedSize`, vault args 80 bytes): xUDT vault 202 CKB with 32-byte xUDT args, **206 CKB with 36-byte args**; xUDT payout to a secp256k1 lock 142 / **146 CKB**. The successor keeps the vault's CKB capacity; the payout's capacity comes from the keeper.
 
 The same session also ran CadencePay's 46 upstream tests, all green, including `close_refunds_subscriber_when_balance_below_amount` and `close_rejects_while_balance_sufficient` (see the CadencePay probe above). Decision 11 copies that close rule.
+
+## Risk checks for xUDT in the core and close (2026-12-06)
+
+### Risk 1: the lock cannot tell whether a vault's token is real xUDT (`r1-token-filter.cjs`)
+
+One tx (isolated chain) makes four cells with an `always_success` lock whose 80-byte args start with provider `P`: A = xUDT `T` (args = issuer hash, 32 B), B = xUDT `T36` (issuer hash + flags `00000000`, 36 B), C = a fake token (`always_success` as the type, same 16-byte data), D = no type. Then the keeper's searches:
+
+```
+prefix(P), no filter          -> [ 'A(T)', 'B(T36)', 'C(fake)', 'D(none)' ]
+filter.script = T             -> [ 'A(T)', 'B(T36)' ]
+filter.script = T36           -> [ 'B(T36)' ]
+filter.script = xUDT code, 0x -> [ 'A(T)', 'B(T36)' ]
+filter T + scriptLenRange[65,66) -> [ 'A(T)' ]
+filter T, then type.eq(T) client-side -> [ 'A(T)' ]
+```
+
+`filter.script` matches by **prefix** ("if search script type is lock, filter cells by type script prefix", `ckb-jsonrpc-types` 1.2.1 `src/indexer.rs`), so a token whose args extend another token's args is returned too. The keeper must compare the whole type script itself.
+
+### Risk 2: xUDT allows burning (`xudt-vault/lock/`)
+
+`vault-udt-proto` is a lock that holds only the Decision 10 checks (args = provider lock hash ‖ `amount` u64 LE; no owner mode, since or close). Build it first, then run it beside the real xUDT binary:
+
+```bash
+cd xudt-vault/lock && RUSTFLAGS="-C target-feature=+zba,+zbb,+zbc,+zbs -C passes=lower-atomic" \
+  TARGET_CC=clang TARGET_AR=llvm-ar PATH=/usr/lib/llvm-14/bin:$PATH \
+  cargo build --target=riscv64imac-unknown-none-elf --release
+cd .. && cargo test --release lock_proto -- --nocapture
+```
+
+```
+exact split 1000 -> 900 + 100: ACCEPTED (72083 cycles)
+successor burn 1000 -> 850 + 100: REJECTED by Inputs[0].Lock, code 6
+payout burn 1000 -> 900 + 50: REJECTED by Inputs[0].Lock, code 8
+payout in another token U (keeper's own U): REJECTED by Inputs[0].Lock, code 8
+successor without type: REJECTED by Inputs[0].Lock, code 4
+successor CKB capacity 202 -> 201: REJECTED by Inputs[0].Lock, code 5
+provider's own T cell recycled as payout: REJECTED by Inputs[0].Lock, code 8
+charge merged into provider's T cell 500 -> 600: ACCEPTED (85291 cycles)
+```
+
+xUDT alone accepts both burns (section above); the lock rejects them.
+
+### Risk 3: anyone can close a low vault (`vault-core-mutants/` `check_close`)
+
+The proposal: a close needs the same since as a collect, so it is possible only when a charge is due and cannot be paid. 11 tests (the grace not over, each bad since, misconfigured args, balance exactly one charge, partial refund, refund with extra). Results are in the follow-up above: 23 tests pass, 24 of 24 mutants caught. The node side of the since rule is S1.
