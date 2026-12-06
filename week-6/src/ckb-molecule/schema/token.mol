@@ -1,0 +1,46 @@
+// Molecule schema for a small token-related data model (Week 6).
+// Covers every Molecule type family: array, struct, fixvec, dynvec, table, option, union.
+
+// --- array: fixed number of items of one fixed-size type -------------------
+array Byte32 [byte; 32];
+array Uint128 [byte; 16]; // little-endian, the same layout as the sUDT amount
+
+// --- fixvec: <item count: u32> + items, all items have the same fixed size ---
+vector Bytes <byte>;
+
+// --- option: empty = 0 bytes, Some(x) = x -----------------------------------
+option BytesOpt (Bytes);
+
+// --- struct: fixed fields, no header, no padding (48 bytes here) ------------
+struct TokenCell {
+    owner_lock_hash: Byte32,
+    amount: Uint128,
+}
+
+vector TokenCellVec <TokenCell>; // fixvec of structs
+
+// --- table: dynamic size, header = <total size> + <field offsets> ----------
+table TokenMetadata {
+    name: Bytes,
+    symbol: Bytes,
+    decimals: byte,
+    description: BytesOpt,
+}
+
+vector TokenMetadataVec <TokenMetadata>; // dynvec: items have different sizes
+
+// --- union: <item id: u32> + item -------------------------------------------
+struct Mint {
+    to_lock_hash: Byte32,
+    amount: Uint128,
+}
+
+struct Burn {
+    amount: Uint128,
+}
+
+union TokenAction {
+    Mint,
+    Burn,
+    TokenCellVec,
+}
