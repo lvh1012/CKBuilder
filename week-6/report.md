@@ -7,9 +7,9 @@
   - sUDT: [RFC 0025](https://github.com/nervosnetwork/rfcs/blob/master/rfcs/0025-simple-udt/0025-simple-udt.md), [UDT (sUDT) Operations Tutorial](https://github.com/nervosnetwork/ckb-cli/wiki/UDT-%28sudt%29-Operations-Tutorial)
   - xUDT: [xUDT Script](https://docs.nervos.org/docs/ecosystem-scripts/xudt), [RFC 0052](https://github.com/nervosnetwork/rfcs/blob/master/rfcs/0052-extensible-udt/0052-extensible-udt.md)
   - [Molecule and serialization](https://docs.nervos.org/docs/serialization/serialization-molecule-in-ckb)
-- Academy: A4, the token lessons (read for concepts, redone with CCC instead of Lumos)
-- Code: [ckb-udt](src/ckb-udt/), a workspace from [ckb-script-templates](https://github.com/cryptape/ckb-script-templates) with `simple-udt`, an sUDT-like Type Script in Rust (owner mode for mint, `sum(inputs) >= sum(outputs)` for everyone else), with 17 tests: valid cases and attacks (unauthorised mint, inflating supply, `u128` overflow, owner lock only on an output)
-- Code: [ckb-molecule](src/ckb-molecule/), a Molecule schema ([token.mol](src/ckb-molecule/schema/token.mol)) with Rust and TypeScript code generated from it, and 8 + 8 byte-level tests that assert the same hex strings in both languages
+- Code: 
+   - [ckb-udt](src/ckb-udt/)
+   - [ckb-molecule](src/ckb-molecule/)
 
 ## Key learnings
 
