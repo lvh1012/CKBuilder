@@ -94,3 +94,47 @@ MISSED src/lib.rs:11:48: replace || with && in check_collect
 The two misses are real gaps: each bad-since test breaks more than one condition at once. W10 needs one test per condition. In the same crate, `Since::partial_cmp` returned `Some(Equal)` for a since with reserved bit 56 set (`flags_is_valid() == false`), so the Lock must call `flags_is_valid()` itself.
 
 Occupied capacity (CCC `CellOutput.occupiedSize`): vault with 80-byte args = 121 bytes; secp256k1 payout = 61; xUDT vault (32-byte type args + 16-byte amount) = 202; xUDT payout to a secp256k1 lock = 142.
+
+## CadencePay payout probe (`cadencepay-probe/`)
+
+Question: does CadencePay v3 accept a claim whose payout to the recipient carries a type script the keeper chose? Its `net_received` counts outputs by lock hash only (`contracts/cadencepay/src/main.rs`, commit `8cd6705`, 2026-11-07).
+
+```bash
+git clone --depth 1 https://github.com/Linnnetteseven/ckbuilders && cd ckbuilders/experiments/time-lock-script
+# add contracts/output-only (output-only.rs + output-only.Cargo.toml, Makefile copied from contracts/cadencepay),
+# add it to the workspace members, append probe_test.rs to tests/src/cadencepay_v3.rs
+export CLANG=clang PATH=/usr/lib/llvm-14/bin:$PATH
+make build
+cargo test -p tests --release probe_ -- --nocapture
+cargo test -p tests --release cadencepay_v3
+```
+
+```
+PROBE claim with trapped payout: Ok("ACCEPTED")
+PROBE creator spends payout: Err("Script(TransactionScriptError { source: Inputs[0].Type, cause: ValidationFailure: see error code 66 … })")
+test result: ok. 47 passed; 0 failed   (the 46 upstream tests + the probe)
+```
+
+`output-only` accepts the cell when it is created and returns 66 when it is spent. A keeper can attach it to the payout, so the claim passes and the recipient can never spend what it was paid. Autopay's Decision 4 (payout must have no type script) closes this. Nothing was posted upstream.
+
+## xUDT in a vault collect (`xudt-vault/`)
+
+Question: which collect transactions does the real xUDT binary accept? The binary is offckb's devnet `specs/xudt` (sha256 `e9b92e57…8239349`, 33,696 bytes, the code behind devnet `xudt` in `week-5/.../system-scripts.json`). The vault lock is `always_success`, so these tests show only xUDT's own rules.
+
+```bash
+cd xudt-vault && cargo test --release -- --nocapture     # ckb-testtool 1.1.1
+```
+
+```
+xUDT 1000 -> 900 + 100: Ok(21752)
+xUDT 1000 -> 900 + 50 (burn 50): Ok(21752)
+xUDT 1000 -> 900 + 200 (mint 100): Err(… Inputs[0].Type … error code -52 …)
+xUDT (36-byte args) split: Ok(21763); burn: Ok(21763); mint is_err: true
+test result: ok. 4 passed
+```
+
+xUDT accepts an exact split **and a burn**, and rejects only inflation, both with 32-byte args and with the 36-byte args (issuer lock hash + flags `00000000`) that `week-4/src/xudt/lib.ts` `issueToken` uses. So the Autopay lock must check the successor's token amount exactly (Decision 10).
+
+Occupied capacity (CCC `CellOutput.occupiedSize`, vault args 80 bytes): xUDT vault 202 CKB with 32-byte xUDT args, **206 CKB with 36-byte args**; xUDT payout to a secp256k1 lock 142 / **146 CKB**. The successor keeps the vault's CKB capacity; the payout's capacity comes from the keeper.
+
+The same session also ran CadencePay's 46 upstream tests, all green, including `close_refunds_subscriber_when_balance_below_amount` and `close_rejects_while_balance_sufficient` (see the CadencePay probe above). Decision 11 copies that close rule.
