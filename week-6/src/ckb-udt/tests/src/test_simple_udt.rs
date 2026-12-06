@@ -333,8 +333,8 @@ fn test_inflating_supply_across_outputs_is_rejected() {
     assert_script_error(err, ERR_INSUFFICIENT_INPUT_AMOUNT);
 }
 
-/// `u128` wrap-around: 1 + u128::MAX would wrap to 0 and pass a naive `>=`
-/// check. `checked_add` rejects it.
+/// `u128` wrap-around: the outputs `u128::MAX + 2` wrap to 1, so an input of 1
+/// would pass a naive `>=` check. `checked_add` rejects it.
 #[test]
 fn test_amount_overflow_is_rejected() {
     let mut env = Env::new();

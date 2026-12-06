@@ -29,7 +29,7 @@ Lưu ảnh vào `week-6/imgs/` đúng tên (report đã link sẵn):
 | 8 | `mol-rust-tests.png` | 3 | `cargo test` → `8 passed` |
 | 9 | `mol-ts-tests.png` | 3 | `node --test ts/` → `pass 8` |
 | 10 | `mol-dump.png` | 3 | `cargo run --example dump` |
-| 11 | `xudt-rpc.png` | 4 | `get_transaction` của tx token tuần 4 |
+| 11 | `xudt-rpc.png` | 4 | Output 3 bước: tx token tuần 4, lock của input 0, so hash với owner hash (`MATCH`) |
 
 Cuối cùng: commit + PR (mục 6).
 
@@ -285,31 +285,56 @@ Tính tay `TokenMetadata`: header = 4 + 4 × 4 = 20; `name` 8 byte, `symbol` 7, 
 
 ## Bài 4 — Đọc một xUDT thật trên testnet (≈ 20 phút)
 
-Dùng tx phát hành token ở tuần 4 (hash có trong [week-4/report.md](../week-4/report.md)):
+Dùng tx phát hành token ở tuần 4 (hash có trong [week-4/report.md](../week-4/report.md)).
+
+`get_transaction` chỉ trả OutPoint của input, **không** trả lock của input. Muốn chứng minh "owner mode" phải làm thêm hai bước: lấy lock của cell bị tiêu (output 1 của tx Store Data `0xe0a222e4…`), rồi băm lock đó và so với owner hash trong `args` của Type Script. Ba bước gộp vào một lần chạy để chụp **một** ảnh (≈ 31 dòng):
 
 ```bash
-curl -s -H "content-type: application/json" \
-  -d '{"id":1,"jsonrpc":"2.0","method":"get_transaction","params":["0xb489ba7a6798657e5500d049b8723fda496176829289e87f7a4e2e2a72ea10cf"]}' \
-  https://testnet.ckb.dev/ | python3 -m json.tool
+RPC=https://testnet.ckb.dev/
+call() { curl -s -H 'content-type: application/json' -d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"get_transaction\",\"params\":[\"$1\"]}" $RPC; }
+TX=0xb489ba7a6798657e5500d049b8723fda496176829289e87f7a4e2e2a72ea10cf
+
+echo "== 1. issue tx (Week 4) =="
+ISSUE=$(call $TX)
+echo "$ISSUE" | jq '.result | {status: .tx_status.status, block: .tx_status.block_number, cycles, inputs: .transaction.inputs, type0: .transaction.outputs[0].type, data0: .transaction.outputs_data[0]}'
+
+echo "== 2. lock of input 0 (output 1 of the Store Data tx) =="
+LOCK=$(call 0xe0a222e48b93cac4c9d2e5c2a9d0af67400037684353edd6ca37b2d5c5063bdf | jq '.result.transaction.outputs[1].lock'); echo "$LOCK"
+
+echo "== 3. lock hash vs owner hash, amount =="
+OWNER=0x$(echo "$ISSUE" | jq -r '.result.transaction.outputs[0].type.args[2:66]')
+DATA0=$(echo "$ISSUE" | jq -r '.result.transaction.outputs_data[0]')
+echo "$LOCK" | OWNER=$OWNER DATA0=$DATA0 python3 -I -c '
+import json, sys, os, hashlib
+l = json.load(sys.stdin)
+code, args = bytes.fromhex(l["code_hash"][2:]), bytes.fromhex(l["args"][2:])
+body = code + bytes([{"data": 0, "type": 1, "data1": 2, "data2": 4}[l["hash_type"]]]) + len(args).to_bytes(4, "little") + args
+head = (16 + len(body)).to_bytes(4, "little") + b"".join(o.to_bytes(4, "little") for o in (16, 48, 49))
+h = "0x" + hashlib.blake2b(head + body, digest_size=32, person=b"ckb-default-hash").hexdigest()
+print("lock hash of input 0 :", h)
+print("owner hash (args[:32]):", os.environ["OWNER"], "->", "MATCH" if h == os.environ["OWNER"] else "DIFFERENT")
+print("amount (data0, u128 LE):", int.from_bytes(bytes.fromhex(os.environ["DATA0"][2:34]), "little"))'
 ```
 
-Đối chiếu từng chỗ với lý thuyết:
+Bước 3 tự tính blake2b-256 (personalization `ckb-default-hash`) của Script đã serialize bằng Molecule: header `total + 3 offset` = 16 byte, rồi `code_hash` (32) + `hash_type` (1) + `args` (4 byte độ dài + dữ liệu). Chính là bài Molecule của tuần này.
 
-| Trường | Giá trị | Ý nghĩa |
-|--------|---------|---------|
-| `outputs_data[0]` | `0xe8030000000000000000000000000000` | 16 byte LE = 1000 |
-| `outputs[0].type.args` | `0xac89248b…5d762700000000` | owner lock hash (32) + flags `00000000` (4) |
-| `outputs[0].type.code_hash` | `0x25c29dc3…0975bb`, `hash_type` `type` | xUDT Script |
-| `inputs[0]` | `0xe0a222e4…:1` | cell của owner → input lock hash = owner hash → **owner mode** |
+Mong đợi (đã chạy thử ngày 2026-12-06, số của bạn phải giống vì đây là tx cố định trên testnet):
+
+| Dòng | Giá trị | Ý nghĩa |
+|------|---------|---------|
+| `status`, `block` | `committed`, `0x16135cc` (23,147,980) | tx đã vào block |
 | `cycles` | `0x198181` = 1,671,553 | gồm xUDT + secp256k1 |
+| `inputs[0]` | `0xe0a222e4…:1`, `since` `0x0` | output 1 (change) của tx Store Data; không có input token nào |
+| `type0.args` | `0xac89248b…5d762700000000` | owner lock hash (32) + flags `00000000` (4) |
+| `type0.code_hash`, `hash_type` | `0x25c29dc3…0975bb`, `type` | xUDT Script |
+| `data0` | `0xe8030000000000000000000000000000` | 16 byte LE = 1000 |
+| bước 2: lock | `code_hash` `0x9bd7e06f…cce8`, `hash_type` `type`, `args` `0x547b5c1c…f937` | lock secp256k1 mặc định của tài khoản testnet |
+| bước 3 | `lock hash …0xac89248b…7627 -> MATCH`, `amount … 1000` | hash của lock input = owner hash → **owner mode** |
 
-Kiểm tra bằng Python:
+> [!NOTE]
+> Lần chụp đầu bị cắt giữa `outputs[1]`, mất `outputs_data` và `tx_status`. Lần này phóng to cửa sổ terminal (≥ 40 dòng) trước khi chạy, rồi kiểm tra ảnh có dòng `MATCH` ở cuối.
 
-```bash
-python3 -c "print(int.from_bytes(bytes.fromhex('e8030000000000000000000000000000'),'little'))"   # 1000
-```
-
-📸 **`xudt-rpc.png`**: output đã `json.tool` (hoặc cắt phần `outputs`, `outputs_data`, `cycles`).
+📸 **`xudt-rpc.png`**: toàn bộ output của khối lệnh trên, từ `== 1. ...` đến dòng `amount`. Ghi đè ảnh cũ.
 
 > [!TIP]
 > Bonus: mở tx trên [pudge.explorer.nervos.org](https://pudge.explorer.nervos.org/) và đối chiếu cùng các trường.
@@ -322,7 +347,6 @@ python3 -c "print(int.from_bytes(bytes.fromhex('e8030000000000000000000000000000
 2. Xoá dòng `<!-- TODO -->` ở *Academy* sau khi sửa đúng bài đã làm.
 3. Đọc lại *Key learnings*: viết lại câu nào bạn không giải thích được bằng lời của mình.
 4. Nếu bạn làm thêm bài tập 3.5 hoặc mutation khác, thêm 1–2 dòng vào *Evidence*.
-
 ## 6. Commit
 
 ```bash
