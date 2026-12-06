@@ -1,0 +1,192 @@
+# Capstone spikes (run 2026-12-06)
+
+Evidence behind every **[run]** label in [Capstone Roadmap.en.md](../Capstone%20Roadmap.en.md) / [.vi.md](../Capstone%20Roadmap.vi.md).
+Each spike: question → command → recorded output.
+
+## Isolated chain (does not touch the offckb devnet)
+
+The node scripts run against a **separate** dev chain on `127.0.0.1:38114`, built from offckb's devnet config but with an empty data dir, so the persistent devnet in `~/.local/share/offckb-nodejs/devnet` is never touched.
+
+```bash
+X=/tmp/s1chain; mkdir -p $X
+B=~/.local/share/offckb-nodejs
+cp -r $B/devnet/specs $B/devnet/default.db-options $X/
+cp chain/ckb.toml chain/ckb-miner.toml $X/          # ports 38114/38115/38116, miner 1 block/s
+setsid nohup $B/bins/0.208.0/ckb run   -C $X > $X/run.log   2>&1 &
+setsid nohup $B/bins/0.208.0/ckb miner -C $X > $X/miner.log 2>&1 &
+```
+
+Versions: ckb 0.208.0, offckb 0.4.13 (0.5.0 checked for the deploy code path), CCC `@ckb-ccc/core` 1.24.0 (from `week-4/src/ccc-next-app/node_modules`), Node v26.13.0, Rust 1.98.1. Keys are offckb's public devnet keys (not secrets). Stop with `kill` on the two PIDs.
+
+## S1: an early collect against a real node (`s1.cjs`, `s1c.cjs`)
+
+`node s1.cjs`: create a cell, then spend it with input `since = 0x800000000000000a` (relative, block metric, 10), retrying at every new tip.
+
+```
+tx1 0x68e4…b784 committed in block 249
+since = 0x800000000000000a
+tip 249 (tip-base=0) rejected: Client request error TransactionFailedToVerify: Verification failed Transaction(Immature(Inputs[0]): the transaction is immature because of the since requirement)
+… (same for tip-base 1..6)
+ACCEPTED at tip 256 (tip-base=7); committed in block 259 (commit-base=10)
+```
+
+The pool checks a submitted tx against the block it expects to commit in, `tip + 1 + proposal_window.closest()` = tip + 3 (`ckb-script` 1.2.1 `src/verify_env.rs`, `TxVerifyEnv::block_number`; `TX_PROPOSAL_WINDOW = ProposalWindow(2, 10)` in `ckb-chain-spec`). So a relative-block since of N lets the spending tx **commit in block ≥ base + N**, and the pool accepts it from tip = base + N − 3.
+
+`node s1c.cjs`: invalid flags, sent with raw `send_transaction` on an `always_success` cell, 15 blocks after creation (CCC cannot build these: `Since.from(...).toNum()` re-encodes the value, which drops bit 56, and it throws on metric `0b11`):
+
+```
+reserved-bit-56 0x810000000000000a at tip-base=15: TransactionFailedToVerify: Verification failed Transaction(InvalidSince(Inputs[0]): the since field is invalid)
+metric-0b11 0xe00000000000000a at tip-base=15: TransactionFailedToVerify: Verification failed Transaction(InvalidSince(Inputs[0]): the since field is invalid)
+relative-block-10 (valid) 0x800000000000000a at tip-base=15: ACCEPTED 0xac85…6f
+```
+
+Matches `ckb-verification` 1.2.1 `SinceVerifier::verify`: a non-zero since with bad flags gives `InvalidSince` before any time check. In the same file, the timestamp value is multiplied by 1000 (`value.checked_mul(1000)`), so **the timestamp metric is in seconds** and the headers are in ms.
+
+## S2 + S3: indexer prefix search, keeper pays the fee (`s23.cjs`)
+
+Three `always_success` cells with 80-byte `VaultConfig` args (two pay provider P, one pays someone else), then a keeper collect.
+
+```
+args length bytes: 80
+S2 prefix(provider) -> [ '0xd69d3621:0', '0xd69d3621:1' ] (limit=2 paging)
+S2 findCellsByLock(prefix-only args) -> 0 cells (exact mode)
+S2 prefix(code hash only, args 0x) -> [ 0n, 1n, 2n ]
+S3 keeper inputs added: 0+1, change=true; inputs=2, outputs=3
+S3 output caps: [ '239', '61', '41999999.99999278' ] since[0]=0x8000000000000005
+S3 collect ACCEPTED 0x5dc2…c056, committed block 402 (commit-base=6)
+```
+
+CCC source (1.24.0): `findCellsByLock` passes `scriptSearchMode: "exact"` (`client/client.ts`); `completeInputsByCapacity` counts the inputs already in the tx (`getInputsCapacity`) before adding the signer's cells; `CellInput.since` is a field set from `CellInputLike.since`; `Script.hash()` comes from `Entity.Base` (`codec/entity.ts`). By default `sendTransaction` refuses a fee rate above 10,000,000 shannons/KB ("Max fee rate exceeded limit 10000000").
+
+## Keeper races (`race.cjs`)
+
+```
+dead outpoint: TransactionFailedToResolve: Resolve failed Unknown(OutPoint(0x5af4…00000000))
+first spend: 0x7591…6a09
+second spend (same fee, pending conflict): PoolRejectedRBF: RBF rejected: Tx's current fee is 1000000, expect it to >= 1000364 to replace old txs
+third spend (higher fee): ACCEPTED (replaced the pending one) 0xd0f2…48f9
+```
+
+The node replaces a pending tx with a conflicting one that pays a higher fee (RBF).
+
+## S6: Molecule code in a `no_std` RISC-V crate (`s6-molecule-nostd/`)
+
+```bash
+cd s6-molecule-nostd
+moleculec --language rust --schema-file vault.mol > src/generated.rs   # moleculec 0.9.2
+cargo build --release --target riscv64imac-unknown-none-elf            # Finished (edition 2024, molecule default-features = false)
+cargo test                                                              # test t::layout ... ok
+```
+
+`VaultConfigReader::TOTAL_SIZE = 80`; fields at `[0..32]`, `[32..64]`, `[64..72]`, `[72..80]`. `from_slice` rejects any other length.
+
+## Pure `validate()` + mutation testing (`vault-core-mutants/`)
+
+A `no_std` lib built on `ckb-std` 1.1 (`default-features = false`), tested on the host:
+
+```
+cargo test        -> test result: ok. 10 passed
+cargo mutants     -> 12 mutants tested in 6s: 2 missed, 10 caught     (cargo-mutants 27.1.0)
+MISSED src/lib.rs:11:28: replace || with && in check_collect
+MISSED src/lib.rs:11:48: replace || with && in check_collect
+```
+
+The two misses are real gaps: each bad-since test breaks more than one condition at once. W10 needs one test per condition.
+
+**Follow-up (same day).** The misses have a precise cause. When `period_since` in the args is a valid relative since, the check `s.flags() != p.flags()` already implies (a) `flags_is_valid` and (b) `is_relative`. So (a) and (b) only matter when the **args themselves are malformed**, which a lock cannot reject at creation. Two tests for exactly that case (`period_absolute_in_args`: an absolute period would let a keeper charge back to back; `period_reserved_bits_in_args`), plus the `check_close` prototype below with the same two tests:
+
+```
+cargo test        -> test result: ok. 23 passed
+cargo mutants     -> 24 mutants tested in 9s: 24 caught
+``` In the same crate, `Since::partial_cmp` returned `Some(Equal)` for a since with reserved bit 56 set (`flags_is_valid() == false`), so the Lock must call `flags_is_valid()` itself.
+
+Occupied capacity (CCC `CellOutput.occupiedSize`): vault with 80-byte args = 121 bytes; secp256k1 payout = 61; xUDT vault (32-byte type args + 16-byte amount) = 202; xUDT payout to a secp256k1 lock = 142.
+
+## CadencePay payout probe (`cadencepay-probe/`)
+
+Question: does CadencePay v3 accept a claim whose payout to the recipient carries a type script the keeper chose? Its `net_received` counts outputs by lock hash only (`contracts/cadencepay/src/main.rs`, commit `8cd6705`, 2026-11-07).
+
+```bash
+git clone --depth 1 https://github.com/Linnnetteseven/ckbuilders && cd ckbuilders/experiments/time-lock-script
+# add contracts/output-only (output-only.rs + output-only.Cargo.toml, Makefile copied from contracts/cadencepay),
+# add it to the workspace members, append probe_test.rs to tests/src/cadencepay_v3.rs
+export CLANG=clang PATH=/usr/lib/llvm-14/bin:$PATH
+make build
+cargo test -p tests --release probe_ -- --nocapture
+cargo test -p tests --release cadencepay_v3
+```
+
+```
+PROBE claim with trapped payout: Ok("ACCEPTED")
+PROBE creator spends payout: Err("Script(TransactionScriptError { source: Inputs[0].Type, cause: ValidationFailure: see error code 66 … })")
+test result: ok. 47 passed; 0 failed   (the 46 upstream tests + the probe)
+```
+
+`output-only` accepts the cell when it is created and returns 66 when it is spent. A keeper can attach it to the payout, so the claim passes and the recipient can never spend what it was paid. Autopay's Decision 4 (payout must have no type script) closes this. Nothing was posted upstream.
+
+## xUDT in a vault collect (`xudt-vault/`)
+
+Question: which collect transactions does the real xUDT binary accept? The binary is offckb's devnet `specs/xudt` (sha256 `e9b92e57…8239349`, 33,696 bytes, the code behind devnet `xudt` in `week-5/.../system-scripts.json`). The vault lock is `always_success`, so these tests show only xUDT's own rules.
+
+```bash
+cd xudt-vault && cargo test --release -- --nocapture     # ckb-testtool 1.1.1
+```
+
+```
+xUDT 1000 -> 900 + 100: Ok(21752)
+xUDT 1000 -> 900 + 50 (burn 50): Ok(21752)
+xUDT 1000 -> 900 + 200 (mint 100): Err(… Inputs[0].Type … error code -52 …)
+xUDT (36-byte args) split: Ok(21763); burn: Ok(21763); mint is_err: true
+test result: ok. 4 passed
+```
+
+xUDT accepts an exact split **and a burn**, and rejects only inflation, both with 32-byte args and with the 36-byte args (issuer lock hash + flags `00000000`) that `week-4/src/xudt/lib.ts` `issueToken` uses. So the Autopay lock must check the successor's token amount exactly (Decision 10).
+
+Occupied capacity (CCC `CellOutput.occupiedSize`, vault args 80 bytes): xUDT vault 202 CKB with 32-byte xUDT args, **206 CKB with 36-byte args**; xUDT payout to a secp256k1 lock 142 / **146 CKB**. The successor keeps the vault's CKB capacity; the payout's capacity comes from the keeper.
+
+The same session also ran CadencePay's 46 upstream tests, all green, including `close_refunds_subscriber_when_balance_below_amount` and `close_rejects_while_balance_sufficient` (see the CadencePay probe above). Decision 11 copies that close rule.
+
+## Risk checks for xUDT in the core and close (2026-12-06)
+
+### Risk 1: the lock cannot tell whether a vault's token is real xUDT (`r1-token-filter.cjs`)
+
+One tx (isolated chain) makes four cells with an `always_success` lock whose 80-byte args start with provider `P`: A = xUDT `T` (args = issuer hash, 32 B), B = xUDT `T36` (issuer hash + flags `00000000`, 36 B), C = a fake token (`always_success` as the type, same 16-byte data), D = no type. Then the keeper's searches:
+
+```
+prefix(P), no filter          -> [ 'A(T)', 'B(T36)', 'C(fake)', 'D(none)' ]
+filter.script = T             -> [ 'A(T)', 'B(T36)' ]
+filter.script = T36           -> [ 'B(T36)' ]
+filter.script = xUDT code, 0x -> [ 'A(T)', 'B(T36)' ]
+filter T + scriptLenRange[65,66) -> [ 'A(T)' ]
+filter T, then type.eq(T) client-side -> [ 'A(T)' ]
+```
+
+`filter.script` matches by **prefix** ("if search script type is lock, filter cells by type script prefix", `ckb-jsonrpc-types` 1.2.1 `src/indexer.rs`), so a token whose args extend another token's args is returned too. The keeper must compare the whole type script itself.
+
+### Risk 2: xUDT allows burning (`xudt-vault/lock/`)
+
+`vault-udt-proto` is a lock that holds only the Decision 10 checks (args = provider lock hash ‖ `amount` u64 LE; no owner mode, since or close). Build it first, then run it beside the real xUDT binary:
+
+```bash
+cd xudt-vault/lock && RUSTFLAGS="-C target-feature=+zba,+zbb,+zbc,+zbs -C passes=lower-atomic" \
+  TARGET_CC=clang TARGET_AR=llvm-ar PATH=/usr/lib/llvm-14/bin:$PATH \
+  cargo build --target=riscv64imac-unknown-none-elf --release
+cd .. && cargo test --release lock_proto -- --nocapture
+```
+
+```
+exact split 1000 -> 900 + 100: ACCEPTED (72083 cycles)
+successor burn 1000 -> 850 + 100: REJECTED by Inputs[0].Lock, code 6
+payout burn 1000 -> 900 + 50: REJECTED by Inputs[0].Lock, code 8
+payout in another token U (keeper's own U): REJECTED by Inputs[0].Lock, code 8
+successor without type: REJECTED by Inputs[0].Lock, code 4
+successor CKB capacity 202 -> 201: REJECTED by Inputs[0].Lock, code 5
+provider's own T cell recycled as payout: REJECTED by Inputs[0].Lock, code 8
+charge merged into provider's T cell 500 -> 600: ACCEPTED (85291 cycles)
+```
+
+xUDT alone accepts both burns (section above); the lock rejects them.
+
+### Risk 3: anyone can close a low vault (`vault-core-mutants/` `check_close`)
+
+The proposal: a close needs the same since as a collect, so it is possible only when a charge is due and cannot be paid. 11 tests (the grace not over, each bad since, misconfigured args, balance exactly one charge, partial refund, refund with extra). Results are in the follow-up above: 23 tests pass, 24 of 24 mutants caught. The node side of the since rule is S1.
