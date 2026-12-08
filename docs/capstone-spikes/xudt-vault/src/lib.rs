@@ -1,6 +1,6 @@
-//! Spike: what the real xUDT binary (offckb devnet `specs/xudt`) accepts in a vault collect.
-//! The vault lock is always_success here: these tests pin down xUDT's own rules,
-//! i.e. what the Autopay lock must check by itself.
+//! Spike: what the real xUDT binary (offckb devnet `specs/xudt`) accepts in a vault collect
+//! and in a 0-token close. The vault lock is always_success in `t` (pinning down xUDT's own
+//! rules) and the Decision 10 prototype in `lock_proto`.
 #[cfg(test)]
 mod t {
     use ckb_testtool::{
@@ -46,16 +46,18 @@ mod t {
         if flags { xargs.extend_from_slice(&[0, 0, 0, 0]); }
         let token = ctx.build_script(&xudt, Bytes::from(xargs)).unwrap();
 
-        let vault = ctx.create_cell(out(202 * CKB, &vault_lock, Some(&token)), amt(1000));
+        let vault_cap = if flags { 214 * CKB } else { 210 * CKB };
+        let pay_cap = if flags { 146 * CKB } else { 142 * CKB };
+        let vault = ctx.create_cell(out(vault_cap, &vault_lock, Some(&token)), amt(1000));
         let fee_cell = ctx.create_cell(out(1_000 * CKB, &keeper, None), Bytes::new());
         let tx = TransactionBuilder::default()
             .input(CellInput::new_builder().previous_output(vault).build())
             .input(CellInput::new_builder().previous_output(fee_cell).build())
-            .output(out(202 * CKB, &vault_lock, Some(&token))) // successor: CKB capacity unchanged
+            .output(out(vault_cap, &vault_lock, Some(&token))) // successor: CKB capacity unchanged
             .output_data(amt(succ).pack())
-            .output(out(142 * CKB, &provider, Some(&token))) // payout: 142 CKB supplied by the keeper
+            .output(out(pay_cap, &provider, Some(&token))) // payout: supplied by the keeper
             .output_data(amt(pay).pack())
-            .output(out(857 * CKB, &keeper, None)) // keeper change (1 CKB left as fee)
+            .output(out(1_000 * CKB - pay_cap - CKB, &keeper, None)) // keeper change (1 CKB left as fee)
             .output_data(Bytes::new().pack())
             .build();
         let tx = ctx.complete_tx(tx);
@@ -88,6 +90,35 @@ mod t {
         println!("xUDT (36-byte args) split: {ok:?}; burn: {burn:?}; mint is_err: {}", mint.is_err());
         assert!(ok.is_ok() && burn.is_ok() && mint.is_err());
     }
+    #[test]
+    fn zero_token_close_refunds_plain_ckb() {
+        let mut ctx = Context::default();
+        let always = ctx.deploy_cell(ALWAYS_SUCCESS.clone());
+        let xudt = ctx.deploy_cell(xudt_binary());
+        let tag = |ctx: &mut Context, s: &str| ctx.build_script(&always, Bytes::copy_from_slice(s.as_bytes())).unwrap();
+        let vault_lock = tag(&mut ctx, "vault");
+        let owner = tag(&mut ctx, "owner");
+        let closer = tag(&mut ctx, "closer");
+        let issuer = tag(&mut ctx, "issuer");
+        let mut xargs = issuer.calc_script_hash().as_bytes().to_vec();
+        xargs.extend_from_slice(&[0, 0, 0, 0]);
+        let token = ctx.build_script(&xudt, Bytes::from(xargs)).unwrap();
+
+        let vault = ctx.create_cell(out(214 * CKB, &vault_lock, Some(&token)), amt(0));
+        let fee = ctx.create_cell(out(100 * CKB, &closer, None), Bytes::new());
+        let tx = TransactionBuilder::default()
+            .input(CellInput::new_builder().previous_output(vault).build())
+            .input(CellInput::new_builder().previous_output(fee).build())
+            .output(out(214 * CKB, &owner, None)) // plain CKB refund, no 0-token xUDT dust cell
+            .output_data(Bytes::new().pack())
+            .output(out(99 * CKB, &closer, None))
+            .output_data(Bytes::new().pack())
+            .build();
+        let tx = ctx.complete_tx(tx);
+        let r = ctx.verify_tx(&tx, MAX_CYCLES).map_err(|e| e.to_string());
+        println!("xUDT 0-token close -> plain CKB refund: {r:?}");
+        assert!(r.is_ok());
+    }
 }
 
 /// Decision 10 prototype (`lock/`, built for RISC-V first) against the real xUDT binary.
@@ -100,7 +131,9 @@ mod lock_proto {
     };
 
     const CKB: u64 = 100_000_000;
-    const AMOUNT: u64 = 100;
+    // 20 * 10^18 (> u64::MAX): exercises 18-decimal xUDT amounts with Uint128 args.
+    const AMOUNT: u128 = 20_000_000_000_000_000_000;
+    const INIT: u128 = 10 * AMOUNT;
 
     fn read(p: String) -> Bytes { std::fs::read(&p).unwrap_or_else(|_| panic!("missing {p}")).into() }
     fn xudt_binary() -> Bytes {
@@ -136,12 +169,25 @@ mod lock_proto {
     }
 
     /// outputs[0] is the successor; `extra_in` are additional inputs (cell, data).
-    fn run(e: &mut Env, outputs: Vec<(CellOutput, Bytes)>, extra_in: Vec<(CellOutput, Bytes)>) -> Result<u64, String> {
-        let vault = e.ctx.create_cell(out(202 * CKB, &e.vault_lock, Some(&e.t)), amt(1000));
+    /// When `vault_second` is true, keeper fee is at Inputs[0] and the vault is at Inputs[1].
+    fn run_at(
+        e: &mut Env,
+        outputs: Vec<(CellOutput, Bytes)>,
+        extra_in: Vec<(CellOutput, Bytes)>,
+        vault_second: bool,
+    ) -> Result<u64, String> {
+        let vault = e.ctx.create_cell(out(210 * CKB, &e.vault_lock, Some(&e.t)), amt(INIT));
         let fee = e.ctx.create_cell(out(1_000 * CKB, &e.keeper, None), Bytes::new());
-        let mut tx = TransactionBuilder::default()
-            .input(CellInput::new_builder().previous_output(vault).build())
-            .input(CellInput::new_builder().previous_output(fee).build());
+        let mut tx = TransactionBuilder::default();
+        if vault_second {
+            tx = tx
+                .input(CellInput::new_builder().previous_output(fee).build())
+                .input(CellInput::new_builder().previous_output(vault).build());
+        } else {
+            tx = tx
+                .input(CellInput::new_builder().previous_output(vault).build())
+                .input(CellInput::new_builder().previous_output(fee).build());
+        }
         for (c, d) in extra_in {
             let op = e.ctx.create_cell(c, d);
             tx = tx.input(CellInput::new_builder().previous_output(op).build());
@@ -168,24 +214,30 @@ mod lock_proto {
     fn case(f: impl FnOnce(&Env) -> (Cells, Cells)) -> Result<u64, String> {
         let mut e = env();
         let (o, x) = f(&e);
-        run(&mut e, o, x)
+        run_at(&mut e, o, x, false)
+    }
+    fn case_vault_second(f: impl FnOnce(&Env) -> (Cells, Cells)) -> Result<u64, String> {
+        let mut e = env();
+        let (o, x) = f(&e);
+        run_at(&mut e, o, x, true)
     }
 
     #[test]
     fn decision10_cases() {
         let rows = vec![
-            ("exact split 1000 -> 900 + 100", case(|e| (vec![succ(e, 202 * CKB, Some(&e.t), 900), pay(e, &e.t, 100)], vec![])), "ok"),
-            ("successor burn 1000 -> 850 + 100", case(|e| (vec![succ(e, 202 * CKB, Some(&e.t), 850), pay(e, &e.t, 100)], vec![])), "6"),
-            ("payout burn 1000 -> 900 + 50", case(|e| (vec![succ(e, 202 * CKB, Some(&e.t), 900), pay(e, &e.t, 50)], vec![])), "8"),
-            ("payout in another token U (keeper's own U)", case(|e| (vec![succ(e, 202 * CKB, Some(&e.t), 900), pay(e, &e.u, 100)], vec![(out(142 * CKB, &e.keeper, Some(&e.u)), amt(100))])), "8"),
-            ("successor without type", case(|e| (vec![succ(e, 202 * CKB, None, 900), pay(e, &e.t, 100)], vec![])), "4"),
-            ("successor CKB capacity 202 -> 201", case(|e| (vec![succ(e, 201 * CKB, Some(&e.t), 900), pay(e, &e.t, 100)], vec![])), "5"),
-            ("provider's own T cell recycled as payout", case(|e| (vec![succ(e, 202 * CKB, Some(&e.t), 900), pay(e, &e.t, 100)], vec![(out(142 * CKB, &e.provider, Some(&e.t)), amt(100))])), "8"),
-            ("charge merged into provider's T cell 500 -> 600", case(|e| (vec![succ(e, 202 * CKB, Some(&e.t), 900), pay(e, &e.t, 600)], vec![(out(142 * CKB, &e.provider, Some(&e.t)), amt(500))])), "ok"),
+            ("exact split 200e18 -> 180e18 + 20e18 (u128 > u64::MAX)", case(|e| (vec![succ(e, 210 * CKB, Some(&e.t), 9 * AMOUNT), pay(e, &e.t, AMOUNT)], vec![])), "ok"),
+            ("exact split with vault at Inputs[1]", case_vault_second(|e| (vec![succ(e, 210 * CKB, Some(&e.t), 9 * AMOUNT), pay(e, &e.t, AMOUNT)], vec![])), "ok"),
+            ("successor burn 200e18 -> 170e18 + 20e18", case(|e| (vec![succ(e, 210 * CKB, Some(&e.t), 8 * AMOUNT + AMOUNT / 2), pay(e, &e.t, AMOUNT)], vec![])), "6"),
+            ("payout burn 200e18 -> 180e18 + 10e18", case(|e| (vec![succ(e, 210 * CKB, Some(&e.t), 9 * AMOUNT), pay(e, &e.t, AMOUNT / 2)], vec![])), "8"),
+            ("payout in another token U (keeper's own U)", case(|e| (vec![succ(e, 210 * CKB, Some(&e.t), 9 * AMOUNT), pay(e, &e.u, AMOUNT)], vec![(out(142 * CKB, &e.keeper, Some(&e.u)), amt(AMOUNT))])), "8"),
+            ("successor without type", case(|e| (vec![succ(e, 210 * CKB, None, 9 * AMOUNT), pay(e, &e.t, AMOUNT)], vec![])), "4"),
+            ("successor CKB capacity 210 -> 209", case(|e| (vec![succ(e, 209 * CKB, Some(&e.t), 9 * AMOUNT), pay(e, &e.t, AMOUNT)], vec![])), "5"),
+            ("provider's own T cell recycled as payout", case(|e| (vec![succ(e, 210 * CKB, Some(&e.t), 9 * AMOUNT), pay(e, &e.t, AMOUNT)], vec![(out(142 * CKB, &e.provider, Some(&e.t)), amt(AMOUNT))])), "8"),
+            ("charge merged into provider's T cell 100e18 -> 120e18", case(|e| (vec![succ(e, 210 * CKB, Some(&e.t), 9 * AMOUNT), pay(e, &e.t, 6 * AMOUNT)], vec![(out(142 * CKB, &e.provider, Some(&e.t)), amt(5 * AMOUNT))])), "ok"),
         ];
         for (name, r, want) in &rows {
             println!("{name}: {}", code(r));
-            if *want == "ok" { assert!(r.is_ok(), "{name}"); }
+            if *want == "ok" { assert!(r.is_ok(), "{name}: {r:?}"); }
             else { assert!(code(r).ends_with(&format!("code {want}")) && code(r).contains("Lock"), "{name}: {}", code(r)); }
         }
     }

@@ -1,15 +1,17 @@
 #![no_std]
 #![no_main]
 //! Spike prototype of Decision 10 only (xUDT-mode collect checks). Not the Capstone lock:
-//! no owner mode, no since, no close. args = provider_lock_hash[32] ‖ amount u64 LE[8].
+//! no owner mode, no since, no close. args = provider_lock_hash[32] ‖ amount u128 LE[16].
 use ckb_std::{
     ckb_constants::Source,
     ckb_types::{bytes::Bytes, prelude::*},
     default_alloc, entry,
+    error::SysError,
     high_level::{
         load_cell_capacity, load_cell_data, load_cell_lock_hash, load_cell_type, load_script,
         load_script_hash, QueryIter,
     },
+    syscalls,
 };
 entry!(program_entry);
 default_alloc!();
@@ -28,8 +30,8 @@ enum Error {
     DataShort = 10,
     Syscall = 30,
 }
-impl From<ckb_std::error::SysError> for Error {
-    fn from(_: ckb_std::error::SysError) -> Self { Error::Syscall }
+impl From<SysError> for Error {
+    fn from(_: SysError) -> Self { Error::Syscall }
 }
 
 fn program_entry() -> i8 {
@@ -41,6 +43,16 @@ fn amount_of(data: &[u8]) -> Result<u128, Error> {
     Ok(u128::from_le_bytes(b))
 }
 
+/// Read only the first 16 bytes (u128 LE amount) with a stack buffer, avoiding full-data heap allocation.
+fn load_amount_16(index: usize, source: Source) -> Result<u128, Error> {
+    let mut buf = [0u8; 16];
+    match syscalls::load_cell_data(&mut buf, 0, index, source) {
+        Ok(16) | Err(SysError::LengthNotEnough(_)) => Ok(u128::from_le_bytes(buf)),
+        Ok(_) => Err(Error::DataShort),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Sum of token amounts in cells of `source` with this lock hash and exactly this type.
 fn sum_for(source: Source, lock: &[u8], ty: &[u8]) -> Result<u128, Error> {
     let mut sum: u128 = 0;
@@ -48,7 +60,7 @@ fn sum_for(source: Source, lock: &[u8], ty: &[u8]) -> Result<u128, Error> {
         if h[..] != lock[..] { continue; }
         match load_cell_type(i, source)? {
             Some(t) if t.as_slice() == ty => {
-                sum = sum.checked_add(amount_of(&load_cell_data(i, source)?)?).ok_or(Error::Overflow)?;
+                sum = sum.checked_add(load_amount_16(i, source)?).ok_or(Error::Overflow)?;
             }
             _ => {}
         }
@@ -58,9 +70,9 @@ fn sum_for(source: Source, lock: &[u8], ty: &[u8]) -> Result<u128, Error> {
 
 fn verify() -> Result<(), Error> {
     let args: Bytes = load_script()?.args().unpack();
-    if args.len() != 40 { return Err(Error::BadArgs); }
+    if args.len() != 48 { return Err(Error::BadArgs); }
     let provider = &args[0..32];
-    let amount = u64::from_le_bytes(args[32..40].try_into().unwrap()) as u128;
+    let amount = u128::from_le_bytes(args[32..48].try_into().unwrap());
 
     let t = load_cell_type(0, Source::GroupInput)?.ok_or(Error::NotUdtVault)?;
     let in_data = load_cell_data(0, Source::GroupInput)?;
