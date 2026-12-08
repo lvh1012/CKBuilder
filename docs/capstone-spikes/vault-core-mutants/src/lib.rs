@@ -9,6 +9,7 @@ pub enum Error {
     BadSuccessor = 13,
     BalanceSufficient = 14,
     RefundMissing = 15,
+    BadInputData = 16,
 }
 
 /// Shared on-chain since check (Decision 2): `period_since` must be relative,
@@ -34,7 +35,8 @@ fn check_since(period_since: u64, input_since: u64) -> Result<(), Error> {
 
 /// Pure CKB-mode collect check (prototype for the W10 design: logic split from syscalls).
 /// `amount` is `u128` to match `VaultConfig.amount: Uint128`; an `amount > u64::MAX`
-/// misconfiguration cleanly fails `checked_sub`.
+/// misconfiguration cleanly fails `checked_sub`. `input_data_empty` requires the CKB
+/// vault input itself to carry empty data so `collect` and `close` stay mutually exclusive.
 pub fn check_collect(
     period_since: u64,
     input_since: u64,
@@ -42,8 +44,12 @@ pub fn check_collect(
     paid: u128,
     input_cap: u64,
     successor_cap: u64,
+    input_data_empty: bool,
 ) -> Result<(), Error> {
     check_since(period_since, input_since)?;
+    if !input_data_empty {
+        return Err(Error::BadInputData);
+    }
     if paid < amount {
         return Err(Error::Underpaid);
     }
@@ -116,6 +122,15 @@ mod close_tests {
     #[test] fn close_partial_refund() { assert_eq!(check_close(P, P, A, LOW, OCC, LOW - 1), Err(Error::RefundMissing)); }
     #[test] fn close_refund_with_extra_ok() { assert_eq!(check_close(P, P, A, LOW, OCC, LOW + 1), Ok(())); }
     #[test] fn close_amount_above_u64_max_allows_refund() { assert_eq!(check_close(P, P, HUGE, OCC + 1000, OCC, OCC + 1000), Ok(())); }
+    // Misconfigured CKB vault with 50B non-empty data (occupied = 179 CKB, cap = 200 CKB):
+    // close succeeds while collect rejects non-empty input data, keeping modes disjoint.
+    #[test]
+    fn close_ok_and_collect_rejected_when_ckb_vault_has_data() {
+        let cap = 200_0000_0000;
+        let occ_with_50b = OCC + 50_0000_0000;
+        assert_eq!(check_close(P, P, A, cap, occ_with_50b, cap), Ok(()));
+        assert_eq!(check_collect(P, P, A, A, cap, cap - (A as u64), false), Err(Error::BadInputData));
+    }
     // Misconfigured args (a lock cannot reject them at creation):
     #[test] fn close_period_absolute_in_args() { assert_eq!(check_close(10, 10, A, LOW, OCC, LOW), Err(Error::BadSince)); }
     #[test] fn close_period_reserved_bits_in_args() { assert_eq!(check_close(P | (1 << 56), P | (1 << 56), A, LOW, OCC, LOW), Err(Error::BadSince)); }
@@ -141,21 +156,22 @@ mod tests {
     const A: u128 = 61_0000_0000;
     const HUGE: u128 = 20_000_000_000_000_000_000; // 20 * 10^18 (> u64::MAX)
 
-    #[test] fn on_time() { assert_eq!(check_collect(P, P, A, A, C, C - (A as u64)), Ok(())); }
-    #[test] fn late() { assert_eq!(check_collect(P, P + 5, A, A, C, C - (A as u64)), Ok(())); }
-    #[test] fn early() { assert_eq!(check_collect(P, P - 1, A, A, C, C - (A as u64)), Err(Error::TooEarly)); }
-    #[test] fn zero_since() { assert_eq!(check_collect(P, 0, A, A, C, C - (A as u64)), Err(Error::BadSince)); }
-    #[test] fn absolute() { assert_eq!(check_collect(P, 10, A, A, C, C - (A as u64)), Err(Error::BadSince)); }
-    #[test] fn epoch_metric() { assert_eq!(check_collect(P, 0xa000_0000_0000_000a, A, A, C, C - (A as u64)), Err(Error::BadSince)); }
-    #[test] fn reserved_bits() { assert_eq!(check_collect(P, P | (1 << 56), A, A, C, C - (A as u64)), Err(Error::BadSince)); }
-    #[test] fn underpaid() { assert_eq!(check_collect(P, P, A, A - 1, C, C - (A as u64)), Err(Error::Underpaid)); }
-    #[test] fn fee_from_vault() { assert_eq!(check_collect(P, P, A, A, C, C - (A as u64) - 1), Err(Error::BadSuccessor)); }
+    #[test] fn on_time() { assert_eq!(check_collect(P, P, A, A, C, C - (A as u64), true), Ok(())); }
+    #[test] fn late() { assert_eq!(check_collect(P, P + 5, A, A, C, C - (A as u64), true), Ok(())); }
+    #[test] fn early() { assert_eq!(check_collect(P, P - 1, A, A, C, C - (A as u64), true), Err(Error::TooEarly)); }
+    #[test] fn zero_since() { assert_eq!(check_collect(P, 0, A, A, C, C - (A as u64), true), Err(Error::BadSince)); }
+    #[test] fn absolute() { assert_eq!(check_collect(P, 10, A, A, C, C - (A as u64), true), Err(Error::BadSince)); }
+    #[test] fn epoch_metric() { assert_eq!(check_collect(P, 0xa000_0000_0000_000a, A, A, C, C - (A as u64), true), Err(Error::BadSince)); }
+    #[test] fn reserved_bits() { assert_eq!(check_collect(P, P | (1 << 56), A, A, C, C - (A as u64), true), Err(Error::BadSince)); }
+    #[test] fn non_empty_input_data() { assert_eq!(check_collect(P, P, A, A, C, C - (A as u64), false), Err(Error::BadInputData)); }
+    #[test] fn underpaid() { assert_eq!(check_collect(P, P, A, A - 1, C, C - (A as u64), true), Err(Error::Underpaid)); }
+    #[test] fn fee_from_vault() { assert_eq!(check_collect(P, P, A, A, C, C - (A as u64) - 1, true), Err(Error::BadSuccessor)); }
     // Misconfigured args:
-    #[test] fn period_absolute_in_args() { assert_eq!(check_collect(10, 10, A, A, C, C - (A as u64)), Err(Error::BadSince)); }
-    #[test] fn period_reserved_bits_in_args() { assert_eq!(check_collect(P | (1 << 56), P | (1 << 56), A, A, C, C - (A as u64)), Err(Error::BadSince)); }
-    #[test] fn period_zero_in_args() { assert_eq!(check_collect(0x8000_0000_0000_0000, 0x8000_0000_0000_0000, A, A, C, C - (A as u64)), Err(Error::BadSince)); }
-    #[test] fn period_epoch_metric_in_args() { assert_eq!(check_collect(0xa000_0000_0000_000a, 0xa000_0000_0000_000a, A, A, C, C - (A as u64)), Err(Error::BadSince)); }
-    #[test] fn period_timestamp_metric_in_args() { assert_eq!(check_collect(0xc000_0000_0000_000a, 0xc000_0000_0000_000a, A, A, C, C - (A as u64)), Err(Error::BadSince)); }
-    #[test] fn amount_above_cap() { assert_eq!(check_collect(P, P, u128::from(C) + 1, u128::from(C) + 1, C, 0), Err(Error::BadSuccessor)); }
-    #[test] fn amount_above_u64_max() { assert_eq!(check_collect(P, P, HUGE, HUGE, C, 0), Err(Error::BadSuccessor)); }
+    #[test] fn period_absolute_in_args() { assert_eq!(check_collect(10, 10, A, A, C, C - (A as u64), true), Err(Error::BadSince)); }
+    #[test] fn period_reserved_bits_in_args() { assert_eq!(check_collect(P | (1 << 56), P | (1 << 56), A, A, C, C - (A as u64), true), Err(Error::BadSince)); }
+    #[test] fn period_zero_in_args() { assert_eq!(check_collect(0x8000_0000_0000_0000, 0x8000_0000_0000_0000, A, A, C, C - (A as u64), true), Err(Error::BadSince)); }
+    #[test] fn period_epoch_metric_in_args() { assert_eq!(check_collect(0xa000_0000_0000_000a, 0xa000_0000_0000_000a, A, A, C, C - (A as u64), true), Err(Error::BadSince)); }
+    #[test] fn period_timestamp_metric_in_args() { assert_eq!(check_collect(0xc000_0000_0000_000a, 0xc000_0000_0000_000a, A, A, C, C - (A as u64), true), Err(Error::BadSince)); }
+    #[test] fn amount_above_cap() { assert_eq!(check_collect(P, P, u128::from(C) + 1, u128::from(C) + 1, C, 0, true), Err(Error::BadSuccessor)); }
+    #[test] fn amount_above_u64_max() { assert_eq!(check_collect(P, P, HUGE, HUGE, C, 0, true), Err(Error::BadSuccessor)); }
 }

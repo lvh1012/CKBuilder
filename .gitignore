@@ -1,8 +1,6 @@
 # --- Rust / ckb-script-templates (same defaults as the template) ---
-/build
-/target
-/contracts/*/build
-/contracts/*/target
+build/
+target/
 # Transactions dumped by ckb-testtool when a test fails; useful locally with ckb-debugger, noise in git.
 /tests/failed_txs
 /Cargo.lock

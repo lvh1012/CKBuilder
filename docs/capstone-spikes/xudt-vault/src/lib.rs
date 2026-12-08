@@ -234,6 +234,14 @@ mod lock_proto {
             ("successor CKB capacity 210 -> 209", case(|e| (vec![succ(e, 209 * CKB, Some(&e.t), 9 * AMOUNT), pay(e, &e.t, AMOUNT)], vec![])), "5"),
             ("provider's own T cell recycled as payout", case(|e| (vec![succ(e, 210 * CKB, Some(&e.t), 9 * AMOUNT), pay(e, &e.t, AMOUNT)], vec![(out(142 * CKB, &e.provider, Some(&e.t)), amt(AMOUNT))])), "8"),
             ("charge merged into provider's T cell 100e18 -> 120e18", case(|e| (vec![succ(e, 210 * CKB, Some(&e.t), 9 * AMOUNT), pay(e, &e.t, 6 * AMOUNT)], vec![(out(142 * CKB, &e.provider, Some(&e.t)), amt(5 * AMOUNT))])), "ok"),
+            ("successor extra tail data rejected before alloc", case(|e| {
+                let mut d = (9 * AMOUNT).to_le_bytes().to_vec();
+                d.extend_from_slice(&[0xaa; 32]);
+                (vec![(out(210 * CKB, &e.vault_lock, Some(&e.t)), Bytes::from(d)), pay(e, &e.t, AMOUNT)], vec![])
+            }), "7"),
+            ("successor data shorter than 16 bytes", case(|e| {
+                (vec![(out(210 * CKB, &e.vault_lock, Some(&e.t)), Bytes::from_static(&[1, 2, 3, 4])), pay(e, &e.t, AMOUNT)], vec![])
+            }), "10"),
         ];
         for (name, r, want) in &rows {
             println!("{name}: {}", code(r));

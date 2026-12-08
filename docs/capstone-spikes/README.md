@@ -102,6 +102,14 @@ cargo test        -> test result: ok. 37 passed
 cargo mutants     -> 29 mutants tested in 17s: 29 caught
 ```
 
+Review 5 follow-up (2026-12-08): added `input_data_empty: bool` (`Error::BadInputData = 16`) to `check_collect` so CKB `collect` and `close` remain strictly disjoint when a misconfigured CKB vault carries non-empty data:
+
+```
+cargo test        -> test result: ok. 39 passed; 0 failed
+```
+
+(Re-run under `cargo-mutants` in W9.)
+
 In the same crate, `Since::partial_cmp` returned `Some(Equal)` for a since with reserved bit 56 set (`flags_is_valid() == false`), so the Lock must call `flags_is_valid()` itself.
 
 Occupied capacity (CCC `CellOutput.occupiedSize`, re-run 2026-12-08): vault with 88-byte args = **129 bytes**; secp256k1 payout = **61**; xUDT vault = **210** (32-byte xUDT args) / **214** (36-byte args); xUDT payout to a secp256k1 lock = **142** / **146**.
@@ -170,29 +178,45 @@ filter T, then type.eq(T) client-side -> [ 'A(T)' ]
 
 ### Risk 2: xUDT allows burning (`xudt-vault/lock/`)
 
-`vault-udt-proto` is a lock that holds only the Decision 10 checks (updated 2026-12-08: args = provider lock hash ‖ `amount` u128 LE = 48 bytes; 16-byte stack `syscalls::load_cell_data` in `sum_for`; no owner mode, since or close). Build it first, then run it beside the real xUDT binary:
+`vault-udt-proto` is a lock that holds only the Decision 10 checks (updated 2026-12-08: args = provider lock hash ‖ `amount` u128 LE = 48 bytes; zero-heap `load_cell_type_hash` + 16-byte stack `syscalls::load_cell_data` in `sum_for` + zero-alloc `load_data_len` pre-check on `Output[0]`; no owner mode, since or close). Build it first, then run it beside the real xUDT binary:
 
 ```bash
 cd xudt-vault/lock && RUSTFLAGS="-C target-feature=+zba,+zbb,+zbc,+zbs -C passes=lower-atomic" \
-  TARGET_CC=clang TARGET_AR=llvm-ar \
+  TARGET_CC=clang TARGET_AR=llvm-ar PATH=/usr/lib/llvm-14/bin:$PATH \
   cargo build --target=riscv64imac-unknown-none-elf --release
 cd .. && cargo test --release lock_proto -- --nocapture
 ```
 
 ```
-exact split 200e18 -> 180e18 + 20e18 (u128 > u64::MAX): ACCEPTED (70858 cycles)
-exact split with vault at Inputs[1]: ACCEPTED (70858 cycles)
+exact split 200e18 -> 180e18 + 20e18 (u128 > u64::MAX): ACCEPTED (58636 cycles)
+exact split with vault at Inputs[1]: ACCEPTED (58636 cycles)
 successor burn 200e18 -> 170e18 + 20e18: REJECTED by Inputs[0].Lock, code 6
 payout burn 200e18 -> 180e18 + 10e18: REJECTED by Inputs[0].Lock, code 8
 payout in another token U (keeper's own U): REJECTED by Inputs[0].Lock, code 8
 successor without type: REJECTED by Inputs[0].Lock, code 4
 successor CKB capacity 210 -> 209: REJECTED by Inputs[0].Lock, code 5
 provider's own T cell recycled as payout: REJECTED by Inputs[0].Lock, code 8
-charge merged into provider's T cell 100e18 -> 120e18: ACCEPTED (83042 cycles)
+charge merged into provider's T cell 100e18 -> 120e18: ACCEPTED (66345 cycles)
+successor extra tail data rejected before alloc: REJECTED by Inputs[0].Lock, code 7
+successor data shorter than 16 bytes: REJECTED by Inputs[0].Lock, code 10
 ```
 
-xUDT alone accepts both burns (section above); the lock rejects them. Reading only 16 bytes into a stack buffer in `sum_for` also cut cycles vs the earlier heap-allocating `load_cell_data` run (72,083 → 70,858 and 85,291 → 83,042).
+xUDT alone accepts both burns (section above); the lock rejects them. Switching to `load_cell_type_hash` + stack 16-byte `load_amount_16` + zero-alloc `load_data_len` cut cycles from 72,083 → 70,858 → **58,636** (and 85,291 → 83,042 → **66,345** on merge).
 
 ### Risk 3: anyone can close a low vault (`vault-core-mutants/` `check_close` & `check_close_udt`)
 
-The proposal: a close needs the same since as a collect, so it is possible only when a charge is due and cannot be paid. 21 close tests (grace not over, each bad since, misconfigured args including zero period and non-block metrics, `amount > u64::MAX`, balance exactly one charge, partial CKB/token refund, 0-token xUDT plain-CKB refund, refund with extra). Results are in the follow-up above: 37 tests pass, 29 of 29 mutants caught. The node side of the since rule is S1.
+The proposal: a close needs the same since as a collect, so it is possible only when a charge is due and cannot be paid. 22 close tests (grace not over, each bad since, misconfigured args including zero period and non-block metrics, `amount > u64::MAX`, non-empty data on CKB vault input keeping collect & close disjoint, balance exactly one charge, partial CKB/token refund, 0-token xUDT plain-CKB refund, refund with extra). Results are in the follow-up above: 39 tests pass (`cargo mutants` 29 of 29 caught on the 37-test base; re-run in W9). The node side of the since rule is S1.
+
+### Review 5 off-chain checks (`r5-offchain-checks.cjs`)
+
+Standalone Node check against the installed `@ckb-ccc/core` 1.24.0 (no chain required):
+
+```bash
+node docs/capstone-spikes/r5-offchain-checks.cjs
+```
+
+```
+PASS cache: markTransactions marks inputs unusable + outputs usable; clear() recovers
+PASS blockRange: numToHex(-1n) throws; clamped half-open [start, tip+1) verified
+PASS decision9: Sybil cancel+create rejected for both A and B; legit create passes; junk-data payout rejected
+```
