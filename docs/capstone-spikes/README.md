@@ -219,4 +219,7 @@ node docs/capstone-spikes/r5-offchain-checks.cjs
 PASS cache: markTransactions marks inputs unusable + outputs usable; clear() recovers
 PASS blockRange: numToHex(-1n) throws; clamped half-open [start, tip+1) verified
 PASS decision9: Sybil cancel+create rejected for both A and B; legit create passes; junk-data payout rejected
+PASS rpc/hmac: ClientPublicTestnet.getIndexerTip is undefined (use raw get_indexer_tip); timingSafeEqual throws on mismatched length
+PASS two-signer merge: adding provider witness raises min fee (531 -> 616 shannons); adding cellDep changes tx.hash()
+PASS close preimage: collect tx lacks owner_lock; earliest createVault tx with owner_lock input recovers preimage
 ```

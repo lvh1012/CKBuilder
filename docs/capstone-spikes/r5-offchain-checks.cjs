@@ -1,6 +1,7 @@
 // Spike: reproduce Review 5 off-chain findings against the installed @ckb-ccc/core 1.24.0
 // (no network / no chain needed).
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const { ccc } = require("../../week-4/src/ccc-next-app/node_modules/@ckb-ccc/core");
 
 async function testClientCacheMemoryPoisoningAndClear() {
@@ -138,8 +139,86 @@ function testSharedPaymentCancelCreateGuard() {
   console.log("PASS decision9: Sybil cancel+create rejected for both A and B; legit create passes; junk-data payout rejected");
 }
 
+function testMissingGetIndexerTipAndTimingSafeEqual() {
+  const client = new ccc.ClientPublicTestnet();
+  assert.equal(client.getIndexerTip, undefined);
+  assert.throws(
+    () => crypto.timingSafeEqual(Buffer.from("abcd"), Buffer.from("ab")),
+    { code: "ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH" },
+  );
+  console.log("PASS rpc/hmac: ClientPublicTestnet.getIndexerTip is undefined (use raw get_indexer_tip); timingSafeEqual throws on mismatched length");
+}
+
+function testTwoSignerMergePrepareOrder() {
+  const lock = ccc.Script.from({
+    codeHash: "0x" + "11".repeat(32),
+    hashType: "type",
+    args: "0x" + "22".repeat(20),
+  });
+  const tx = ccc.Transaction.from({
+    inputs: [
+      { previousOutput: { txHash: "0x" + "aa".repeat(32), index: 0 } }, // vault
+      { previousOutput: { txHash: "0x" + "bb".repeat(32), index: 0 } }, // provider T cell
+      { previousOutput: { txHash: "0x" + "cc".repeat(32), index: 0 } }, // fee cell
+    ],
+    outputs: [
+      { capacity: ccc.fixedPointFrom(214), lock },
+      { capacity: ccc.fixedPointFrom(146), lock },
+    ],
+    outputsData: ["0x", "0x"],
+    witnesses: ["0x", "0x", ccc.WitnessArgs.from({ lock: "0x" + "00".repeat(65) }).toBytes()],
+  });
+  const feeWithoutProviderWitness = tx.estimateFee(1000n);
+  const hashBeforeCellDep = tx.hash();
+
+  // Simulating providerSigner.prepareTransaction(tx): adds 65-byte WitnessArgs.lock placeholder + cellDep.
+  tx.setWitnessArgs(1, ccc.WitnessArgs.from({ lock: "0x" + "00".repeat(65) }));
+  const feeWithProviderWitness = tx.estimateFee(1000n);
+  assert.ok(feeWithProviderWitness > feeWithoutProviderWitness);
+
+  tx.addCellDeps({ outPoint: { txHash: "0x" + "dd".repeat(32), index: 0 }, depType: "code" });
+  assert.notEqual(tx.hash(), hashBeforeCellDep);
+  console.log(
+    `PASS two-signer merge: adding provider witness raises min fee (${feeWithoutProviderWitness} -> ${feeWithProviderWitness} shannons); adding cellDep changes tx.hash()`,
+  );
+}
+
+function testOwnerLockPreimageResolution() {
+  const ownerLock = ccc.Script.from({
+    codeHash: "0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8",
+    hashType: "type",
+    args: "0x" + "33".repeat(20),
+  });
+  const providerLock = ccc.Script.from({
+    codeHash: "0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8",
+    hashType: "type",
+    args: "0x" + "44".repeat(20),
+  });
+  const feeLock = ccc.Script.from({
+    codeHash: "0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8",
+    hashType: "type",
+    args: "0x" + "55".repeat(20),
+  });
+  const ownerHash = ownerLock.hash();
+
+  const findPreimage = (resolvedTx) =>
+    [...resolvedTx.inputLocks, ...resolvedTx.outputLocks].find((s) => s.hash() === ownerHash);
+
+  // Latest collect tx contains only vault, provider, and fee locks (no owner_lock preimage).
+  const collectTx = { inputLocks: [providerLock, feeLock], outputLocks: [providerLock, feeLock] };
+  assert.equal(findPreimage(collectTx), undefined);
+
+  // Earliest tx (createVault, with explicit plain-CKB owner_lock input) exposes owner_lock even with no change output.
+  const createTxNoChange = { inputLocks: [ownerLock], outputLocks: [providerLock] };
+  assert.equal(findPreimage(createTxNoChange)?.eq(ownerLock), true);
+  console.log("PASS close preimage: collect tx lacks owner_lock; earliest createVault tx with owner_lock input recovers preimage");
+}
+
 (async () => {
   await testClientCacheMemoryPoisoningAndClear();
   testBlockRangeClampingAndNumToHex();
   testSharedPaymentCancelCreateGuard();
+  testMissingGetIndexerTipAndTimingSafeEqual();
+  testTwoSignerMergePrepareOrder();
+  testOwnerLockPreimageResolution();
 })();
