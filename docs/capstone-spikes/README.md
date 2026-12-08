@@ -71,6 +71,8 @@ The node replaces a pending tx with a conflicting one that pays a higher fee (RB
 
 ## S6: Molecule code in a `no_std` RISC-V crate (`s6-molecule-nostd/`)
 
+Updated 2026-12-08: `amount` changed from `Uint64` to `Uint128` (88 bytes total) to match RFC 0052 `u128` token amounts.
+
 ```bash
 cd s6-molecule-nostd
 moleculec --language rust --schema-file vault.mol > src/generated.rs   # moleculec 0.9.2
@@ -78,7 +80,7 @@ cargo build --release --target riscv64imac-unknown-none-elf            # Finishe
 cargo test                                                              # test t::layout ... ok
 ```
 
-`VaultConfigReader::TOTAL_SIZE = 80`; fields at `[0..32]`, `[32..64]`, `[64..72]`, `[72..80]`. `from_slice` rejects any other length.
+`VaultConfigReader::TOTAL_SIZE = 88`; fields at `[0..32]`, `[32..64]`, `[64..80]` (`amount: Uint128`, tested with `20 × 10^18 > u64::MAX`), `[80..88]` (`period_since: Uint64`). `from_slice` rejects any other length.
 
 ## Pure `validate()` + mutation testing (`vault-core-mutants/`)
 
@@ -93,14 +95,24 @@ MISSED src/lib.rs:11:48: replace || with && in check_collect
 
 The two misses are real gaps: each bad-since test breaks more than one condition at once. W10 needs one test per condition.
 
-**Follow-up (same day).** The misses have a precise cause. When `period_since` in the args is a valid relative since, the check `s.flags() != p.flags()` already implies (a) `flags_is_valid` and (b) `is_relative`. So (a) and (b) only matter when the **args themselves are malformed**, which a lock cannot reject at creation. Two tests for exactly that case (`period_absolute_in_args`: an absolute period would let a keeper charge back to back; `period_reserved_bits_in_args`), plus the `check_close` prototype below with the same two tests:
+**Follow-up (2026-12-06 and 2026-12-08).** The misses have a precise cause. When `period_since` in the args is a valid relative since, the check `s.flags() != p.flags()` already implies (a) `flags_is_valid` and (b) `is_relative`. So (a) and (b) only matter when the **args themselves are malformed**, which a lock cannot reject at creation. In the 2026-12-08 update, `check_since` also enforces block metric (`LockValue::BlockNumber(v)`) and `v > 0` on `period_since`, `amount` is `u128` across both modes (cleanly rejecting `amount > u64::MAX` in CKB collect and allowing CKB close), and `check_close_udt` was added for xUDT close:
 
 ```
-cargo test        -> test result: ok. 23 passed
-cargo mutants     -> 24 mutants tested in 9s: 24 caught
-``` In the same crate, `Since::partial_cmp` returned `Some(Equal)` for a since with reserved bit 56 set (`flags_is_valid() == false`), so the Lock must call `flags_is_valid()` itself.
+cargo test        -> test result: ok. 37 passed
+cargo mutants     -> 29 mutants tested in 17s: 29 caught
+```
 
-Occupied capacity (CCC `CellOutput.occupiedSize`): vault with 80-byte args = 121 bytes; secp256k1 payout = 61; xUDT vault (32-byte type args + 16-byte amount) = 202; xUDT payout to a secp256k1 lock = 142.
+Review 5 follow-up (2026-12-08): added `input_data_empty: bool` (`Error::BadInputData = 16`) to `check_collect` so CKB `collect` and `close` remain strictly disjoint when a misconfigured CKB vault carries non-empty data:
+
+```
+cargo test        -> test result: ok. 39 passed; 0 failed
+```
+
+(Re-run under `cargo-mutants` in W9.)
+
+In the same crate, `Since::partial_cmp` returned `Some(Equal)` for a since with reserved bit 56 set (`flags_is_valid() == false`), so the Lock must call `flags_is_valid()` itself.
+
+Occupied capacity (CCC `CellOutput.occupiedSize`, re-run 2026-12-08): vault with 88-byte args = **129 bytes**; secp256k1 payout = **61**; xUDT vault = **210** (32-byte xUDT args) / **214** (36-byte args); xUDT payout to a secp256k1 lock = **142** / **146**.
 
 ## CadencePay payout probe (`cadencepay-probe/`)
 
@@ -137,16 +149,17 @@ xUDT 1000 -> 900 + 100: Ok(21752)
 xUDT 1000 -> 900 + 50 (burn 50): Ok(21752)
 xUDT 1000 -> 900 + 200 (mint 100): Err(… Inputs[0].Type … error code -52 …)
 xUDT (36-byte args) split: Ok(21763); burn: Ok(21763); mint is_err: true
-test result: ok. 4 passed
+xUDT 0-token close -> plain CKB refund: Ok(20648)
+test result: ok. 5 passed
 ```
 
-xUDT accepts an exact split **and a burn**, and rejects only inflation, both with 32-byte args and with the 36-byte args (issuer lock hash + flags `00000000`) that `week-4/src/xudt/lib.ts` `issueToken` uses. So the Autopay lock must check the successor's token amount exactly (Decision 10).
+xUDT accepts an exact split **and a burn**, rejects only inflation, both with 32-byte args and with the 36-byte args (issuer lock hash + flags `00000000`) that `week-4/src/xudt/lib.ts` `issueToken` uses, and accepts closing a 0-token vault cell into a plain CKB output (no type script). So the Autopay lock must check the successor's token amount exactly (Decision 10), and xUDT close can return plain CKB cleanly when 0 tokens remain (Decision 11).
 
-Occupied capacity (CCC `CellOutput.occupiedSize`, vault args 80 bytes): xUDT vault 202 CKB with 32-byte xUDT args, **206 CKB with 36-byte args**; xUDT payout to a secp256k1 lock 142 / **146 CKB**. The successor keeps the vault's CKB capacity; the payout's capacity comes from the keeper.
+Occupied capacity (CCC `CellOutput.occupiedSize`, vault args 88 bytes): xUDT vault **210 CKB** with 32-byte xUDT args, **214 CKB** with 36-byte args; xUDT payout to a secp256k1 lock 142 / **146 CKB**. The successor keeps the vault's CKB capacity; the payout's capacity comes from the keeper.
 
 The same session also ran CadencePay's 46 upstream tests, all green, including `close_refunds_subscriber_when_balance_below_amount` and `close_rejects_while_balance_sufficient` (see the CadencePay probe above). Decision 11 copies that close rule.
 
-## Risk checks for xUDT in the core and close (2026-12-06)
+## Risk checks for xUDT in the core and close (2026-12-06; updated 2026-12-08)
 
 ### Risk 1: the lock cannot tell whether a vault's token is real xUDT (`r1-token-filter.cjs`)
 
@@ -165,7 +178,7 @@ filter T, then type.eq(T) client-side -> [ 'A(T)' ]
 
 ### Risk 2: xUDT allows burning (`xudt-vault/lock/`)
 
-`vault-udt-proto` is a lock that holds only the Decision 10 checks (args = provider lock hash ‖ `amount` u64 LE; no owner mode, since or close). Build it first, then run it beside the real xUDT binary:
+`vault-udt-proto` is a lock that holds only the Decision 10 checks (updated 2026-12-08: args = provider lock hash ‖ `amount` u128 LE = 48 bytes; zero-heap `load_cell_type_hash` + 16-byte stack `syscalls::load_cell_data` in `sum_for` + zero-alloc `load_data_len` pre-check on `Output[0]`; no owner mode, since or close). Build it first, then run it beside the real xUDT binary:
 
 ```bash
 cd xudt-vault/lock && RUSTFLAGS="-C target-feature=+zba,+zbb,+zbc,+zbs -C passes=lower-atomic" \
@@ -175,18 +188,38 @@ cd .. && cargo test --release lock_proto -- --nocapture
 ```
 
 ```
-exact split 1000 -> 900 + 100: ACCEPTED (72083 cycles)
-successor burn 1000 -> 850 + 100: REJECTED by Inputs[0].Lock, code 6
-payout burn 1000 -> 900 + 50: REJECTED by Inputs[0].Lock, code 8
+exact split 200e18 -> 180e18 + 20e18 (u128 > u64::MAX): ACCEPTED (58636 cycles)
+exact split with vault at Inputs[1]: ACCEPTED (58636 cycles)
+successor burn 200e18 -> 170e18 + 20e18: REJECTED by Inputs[0].Lock, code 6
+payout burn 200e18 -> 180e18 + 10e18: REJECTED by Inputs[0].Lock, code 8
 payout in another token U (keeper's own U): REJECTED by Inputs[0].Lock, code 8
 successor without type: REJECTED by Inputs[0].Lock, code 4
-successor CKB capacity 202 -> 201: REJECTED by Inputs[0].Lock, code 5
+successor CKB capacity 210 -> 209: REJECTED by Inputs[0].Lock, code 5
 provider's own T cell recycled as payout: REJECTED by Inputs[0].Lock, code 8
-charge merged into provider's T cell 500 -> 600: ACCEPTED (85291 cycles)
+charge merged into provider's T cell 100e18 -> 120e18: ACCEPTED (66345 cycles)
+successor extra tail data rejected before alloc: REJECTED by Inputs[0].Lock, code 7
+successor data shorter than 16 bytes: REJECTED by Inputs[0].Lock, code 10
 ```
 
-xUDT alone accepts both burns (section above); the lock rejects them.
+xUDT alone accepts both burns (section above); the lock rejects them. Switching to `load_cell_type_hash` + stack 16-byte `load_amount_16` + zero-alloc `load_data_len` cut cycles from 72,083 → 70,858 → **58,636** (and 85,291 → 83,042 → **66,345** on merge).
 
-### Risk 3: anyone can close a low vault (`vault-core-mutants/` `check_close`)
+### Risk 3: anyone can close a low vault (`vault-core-mutants/` `check_close` & `check_close_udt`)
 
-The proposal: a close needs the same since as a collect, so it is possible only when a charge is due and cannot be paid. 11 tests (the grace not over, each bad since, misconfigured args, balance exactly one charge, partial refund, refund with extra). Results are in the follow-up above: 23 tests pass, 24 of 24 mutants caught. The node side of the since rule is S1.
+The proposal: a close needs the same since as a collect, so it is possible only when a charge is due and cannot be paid. 22 close tests (grace not over, each bad since, misconfigured args including zero period and non-block metrics, `amount > u64::MAX`, non-empty data on CKB vault input keeping collect & close disjoint, balance exactly one charge, partial CKB/token refund, 0-token xUDT plain-CKB refund, refund with extra). Results are in the follow-up above: 39 tests pass (`cargo mutants` 29 of 29 caught on the 37-test base; re-run in W9). The node side of the since rule is S1.
+
+### Review 5 off-chain checks (`r5-offchain-checks.cjs`)
+
+Standalone Node check against the installed `@ckb-ccc/core` 1.24.0 (no chain required):
+
+```bash
+node docs/capstone-spikes/r5-offchain-checks.cjs
+```
+
+```
+PASS cache: markTransactions marks inputs unusable + outputs usable; clear() recovers
+PASS blockRange: numToHex(-1n) throws; clamped half-open [start, tip+1) verified
+PASS decision9: Sybil cancel+create rejected for both A and B; legit create passes; junk-data payout rejected
+PASS rpc/hmac: ClientPublicTestnet.getIndexerTip is undefined (use raw get_indexer_tip); timingSafeEqual throws on mismatched length
+PASS two-signer merge: adding provider witness raises min fee (531 -> 616 shannons); adding cellDep changes tx.hash()
+PASS close preimage: collect tx lacks owner_lock; earliest createVault tx with owner_lock input recovers preimage
+```
