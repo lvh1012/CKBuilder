@@ -1,0 +1,199 @@
+# CKB Autopay Vault — Architecture & Security Design
+
+> Companion specification to [Capstone System Design.en.md](../Capstone%20System%20Design.en.md) and [Capstone Roadmap.en.md](../Capstone%20Roadmap.en.md).  
+> Every platform claim rests on primary sources (`[source]`) or local verification runs (`[run]` in [spikes/README.md](spikes/README.md)).
+
+---
+
+## 1. Decision 0 Status & Scope
+
+- **Decision 0 (taken 2026-12-06):** Continue building **CKB Autopay Vault** with **xUDT in the core** (Decision 10), **permissionless `close`** with a 1-period grace window (Decision 11), **HTTP 402 `demo-api`** (Decisions 9 & 12), **Keeper**, **SDK + standalone `rescue` CLI** (Decisions 5–7), and the **Next.js Web UI**.
+- **Mentor Confirmation Checkpoint (due 2026-12-13, W7 report):** Confirm Decision 0 with Neon — specifically confirming both the core scope (xUDT + close + HTTP 402 demo) and the W10/W11 cut rule (if the schedule slips, drop the Next.js UI first and keep the CLI + `demo-api` + testnet transaction proofs so xUDT stays intact as the core differentiator from CadencePay).
+  - *Status as of 2026-12-09 (Week 9 kick-off):* Pending Neon's confirmation by 2026-12-13; to be recorded inline here once received.
+- **Prior art attribution:** This design cites and credits [CadencePay](https://talk.nervos.org/t/11137) (provider payment netting, 100-block minimum offer interval, permissionless `close` concept), [CapKey](https://github.com/TeeYml/capkey) (successor at `Output[0]`, `owner_lock` input check), [FiberPass](https://github.com/buidlLabs3/fiberpassbackend) (standalone rescue requirement), [CKAutomata](https://talk.nervos.org/t/11255) (`since`-gated recurring payments), [Owl Pilot](https://github.com/Birdmannn/owl) (origin-bound challenge envelope, atomic nonce consumption, zero type hash meaning no type), [Clasp](https://github.com/Enoch208/Clasp) (`VERIFY.md` and real-vs-simplified transparency), and [Trickle](https://github.com/LusoCryptoLabs/trickle) (workspace separation, CI, Dependabot).
+
+---
+
+## 2. Why Not a Plain CKB Transfer or a Session Key?
+
+Spark reviews of earlier on-chain spending ideas (FiberPass, CapKey, ServiceSeal, CKAutomata) asked whether a custom script is genuinely more practical than using CKB directly, or than delegating a session key.
+
+1. **Why not a plain CKB transfer?**
+   - A plain transfer forces the subscriber's wallet to come online and sign every billing cycle, or else hand custody/keys to a centralized backend.
+   - An Autopay Vault lets the subscriber pre-fund once and move the recurring billing rules — exact `amount`, minimum `period_since`, fixed `provider_lock_hash`, and instant unilateral `cancel`/`rescue` — into an immutable L1 Lock Script.
+   - The HTTP 402 `demo-api` demonstrates the concrete SaaS/API use case end to end without trusting any custodial ledger.
+2. **Why not a session key with an on-chain budget (e.g., Owl Pilot)?**
+   - A session key can sign arbitrary transactions matching its policy until the cumulative budget is drained or revoked, enforces no relative `since` billing cadence, and requires keeping the delegated signing key online in a browser or server.
+   - Autopay Vault requires **no delegated key at all**: anyone can trigger a due collection permissionlessly, and the L1 Lock Script guarantees at most one exact charge per period to the fixed provider.
+3. **Why a Lock Script instead of a Type Script (vs. CadencePay)?**
+   - Using a custom Lock Script with input `since` avoids proxy locks and header deps, and **leaves the cell's `type` slot free** so a single vault cell can directly hold any plain 16-byte xUDT token (RFC 0052).
+   - It also rejects arbitrary type scripts and non-empty data on CKB payouts/refunds (closing the unspendable-payout griefing vector verified on CadencePay v3 in `docs/spikes/cadencepay-probe/`), and adds a 1-period grace window before permissionless `close`.
+
+---
+
+## 3. Cell Layouts (CKB Mode & xUDT Mode)
+
+### 3.1 `VaultConfig` Molecule Schema (88 Bytes Exact — Decision 1)
+
+Defined once in [schema/vault.mol](../schema/vault.mol) and compiled to both Rust `#![no_std]` (`contracts/vault-core/src/generated.rs`) and TypeScript (`packages/sdk/src/generated/vault.{js,d.ts}`):
+
+```mol
+array Byte32 [byte; 32];
+array Uint64 [byte; 8];
+array Uint128 [byte; 16];
+
+struct VaultConfig {
+    provider_lock_hash: Byte32, // bytes [0..32]  — prefix-indexed by Keeper
+    owner_lock_hash: Byte32,    // bytes [32..64] — owner auth & close refund target
+    amount: Uint128,            // bytes [64..80] — LE u128 (shannons or xUDT units)
+    period_since: Uint64,       // bytes [80..88] — LE u64 (RFC 0017 relative block since)
+}
+```
+
+### 3.2 On-Chain Cell Structures & Occupied Capacity
+
+Per RFC 0022 (`occupied = 8 + lock + type + data`, verified via `@ckb-ccc/core` 1.24.0 `CellOutput.occupiedSize`):
+
+| Cell Role | `lock` | `type` | `data` | Occupied CKB |
+|---|---|---|---|---:|
+| **Vault (CKB mode)** | `autopay-vault-lock` (`data2`, 88B `VaultConfig`) | `None` | `0x` (0B, mandatory) | **129 CKB** |
+| **Vault (xUDT 32B / 36B args)** | `autopay-vault-lock` (`data2`, 88B `VaultConfig`) | Exact token `T` (32B / 36B args) | `u128_le(tokens)` (16B exact) | **210 / 214 CKB** |
+| **Payout / Refund (CKB, Secp256k1 / OmniLock `0x12`)** | `provider_lock` or `owner_lock` (20B / 22B args) | `None` | `0x` (0B, mandatory) | **61 / 63 CKB** |
+| **Payout / Refund (xUDT, Secp256k1 / OmniLock `0x12`)** | `provider_lock` or `owner_lock` (20B / 22B args) | Exact token `T` (32B / 36B args) | `u128_le(tokens)` (16B exact) | **142 / 146 CKB** (Secp256k1)<br>**144 / 148 CKB** (OmniLock `0x12`) |
+
+- CKB mode payable charges: `floor((vault_cap - 129 CKB) / amount)`.
+- xUDT mode payable charges: `floor(vault_tokens / amount)` (the 210 / 214 CKB cell reserve stays unchanged across collections and returns on `cancel` or `close`).
+
+---
+
+## 4. Protocol Flows (Mermaid Diagrams)
+
+### 4.1 Flow 1 — `create` (Subscribe + Immediate Period-1 Payment)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Owner as "Subscriber (SDK / Web UI)"
+    participant Node as "CKB Node & Indexer"
+    participant API as "Demo API (HTTP 402)"
+
+    Owner->>API: "GET /premium"
+    API-->>Owner: "402 { offer, nonce, expiresAt, origin }"
+    Note over Owner: "Validate offer (period >= 100, min amount, owner_lock allowlist)"
+    Note over Owner: "Ensure >= 1 plain-CKB owner_lock input (records preimage for close)"
+    Owner->>Node: "Send createVault tx: Output[0] Vault, Output[1] Period-1 Payout to Provider, Output[2] UDT/CKB change to Owner"
+    Node-->>Owner: "Wait committed (getTransactionNoCache) & get_indexer_tip >= blockNumber"
+    Owner->>API: "GET /premium + X-Autopay-Auth (signed canonical message)"
+    API->>Node: "Verify committed payment within (effectiveTip - (N+G), effectiveTip]"
+    API-->>Owner: "200 OK { resource, sessionToken, expiresAtBlock }"
+```
+
+### 4.2 Flow 2 — `collect` (Permissionless Recurring Charge)
+
+```mermaid
+flowchart LR
+    VIn["Input[0]: Vault Cell (since >= period_since)"] --> Tx["Collect Transaction"]
+    KIn["Input[1..]: Keeper Fee Cells (F != P) + optional Provider T Cell"] --> Tx
+    Tx --> VOut["Output[0]: Vault Successor (same lock, cap/tokens reduced by amount)"]
+    Tx --> POut["Output[1]: Clean Payout to Provider (net >= amount, type=None/0B or type=T/16B)"]
+    Tx --> FOut["Output[2]: Keeper CKB Change (lock = F)"]
+    Tx -. "L1 Lock verifies" .-> Rules["Decision 2 (since & amount > 0) + Decision 3 (1 vault in/out) + Decision 4/10 (netting, 0-heap)"]
+```
+
+### 4.3 Flow 3 — `cancel` / `rescue` (Unilateral Owner Withdrawal)
+
+```mermaid
+flowchart LR
+    VIn["Inputs[0..m-1]: One or More Owner Vaults (since = 0)"] --> Tx["Owner Mode Transaction"]
+    OIn["Input[m]: Plain-CKB Owner Auth Cell (lock_hash == owner_lock_hash)"] --> Tx
+    Tx --> TokOut["Output[0..k-1]: Explicit 16B xUDT Return Cells to Owner (if vault_tokens > 0)"]
+    Tx --> CkbOut["Output[k]: All Reclaimed CKB + Change to Owner (no vault outputs)"]
+    Tx -. "L1 Lock verifies" .-> OwnerCheck["Owner input present -> Immediate Ok(()) (works even if Keeper/API are offline)"]
+```
+
+### 4.4 Flow 4 — `top-up` (Refunding & Relative Clock Reset)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Owner as "Subscriber (SDK / Web UI)"
+    participant Node as "CKB L1"
+    participant API as "Demo API (HTTP 402)"
+
+    Note over Owner: "Check tip - Bp <= G; warn if Bt - Bp > G (access gap = Bt - Bp - G blocks)"
+    Owner->>Node: "Owner Mode tx: spend Vault + plain-CKB owner_lock input (+ xUDT input)"
+    Node-->>Owner: "New Vault cell committed at Bt (relative since clock restarts at Bt)"
+    Note over API: "Demo API searches tx history (desc), NOT live vault cell"
+    Note over API: "Access stays valid until Bp + N + G; top-up itself buys no extra access"
+```
+
+### 4.5 Flow 5 — `close` (Permissionless Depleted-Vault Cleanup)
+
+```mermaid
+flowchart LR
+    VIn["Input[0]: Depleted Vault (since >= period_since, free balance < amount)"] --> Tx["Close Transaction (owner_inputs == 0)"]
+    CIn["Input[1..]: Closer Fee Cells (F != O)"] --> Tx
+    Tx --> ORefund["Output[0]: Full Refund to Owner preimage (>= input_cap CKB, >= input_tokens xUDT; 0-token -> plain CKB)"]
+    Tx --> FChange["Output[1]: Closer CKB Change (lock = F, no vault outputs)"]
+    Tx -. "L1 Lock verifies" .-> CloseRules["Decision 2 (1-period grace) + Decision 3 (1 vault in, 0 out) + Decision 11 (balance < amount & clean refund)"]
+```
+
+---
+
+## 5. Threat Model
+
+### 5.1 Actors & Trust Boundaries
+
+| Actor | Capabilities | Trust Assumption |
+|---|---|---|
+| **Subscriber (Owner)** | Holds `owner_lock` private key (Secp256k1 or MetaMask OmniLock `0x12`); can craft any tx or API call. | Untrusted by Provider (`demo-api` verifies committed L1 payments); self-custodial (can `rescue` unilaterally). |
+| **Provider (Merchant)** | Publishes HTTP 402 offer, runs `demo-api`, receives payouts at dedicated non-ACP `provider_lock`. | Untrusted by Subscriber for principal custody; SDK validates offer minimum period (`>= 100` blocks) and amount before signing. |
+| **Keeper (Relayer / Closer)** | Permissionless; constructs `collect`/`close` txs and pays fees from `fee_lock != provider_lock`. | Untrusted for correctness (L1 enforces all conservation & timing rules); trusted only for liveness. |
+| **Attacker** | Can submit arbitrary CKB transactions, race pending txs with RBF, or flood/spoof HTTP requests to `demo-api`. | Assumed fully adversarial across L1 and HTTP surfaces. |
+
+### 5.2 Key Threats & Mitigations
+
+| Threat | Mechanism | Mitigation |
+|---|---|---|
+| **Early / malformed `since` or zero-amount drain** | Crafting `since` with reserved bits, absolute/epoch/timestamp metric, `period = 0`, `amount = 0`, or placing an old cell at `Inputs[0]` with the vault at `Inputs[1]`. | `vault-core::check_since_and_amount` enforces `amount > 0`, `flags_is_valid()`, `is_relative()`, `LockValue::BlockNumber(v > 0)`, `s.flags() == p.flags()`, `input_since >= period_since`; syscall layer reads `load_input_since(0, Source::GroupInput)` (never `Source::Input`); node runs `SinceVerifier`. |
+| **RBF race & cache poisoning** | Owner `cancel` replaces a pending keeper `collect` via RBF (`PoolRejectedRBF`), leaving CCC `ClientCacheMemory` with orphaned outputs and locked inputs. | Keeper scans via raw JSON-RPC `get_cells` (bypasses cache, returns `block_number`), submits serially (max 1 in-flight tx), calls `client.cache.clear()` on RBF/rejection/idle poll, and never outbids an owner cancel. |
+| **Top-up clock reset & honest-user access loss** | Relative `since` restarts on every `topUp` (`Bt`); a cheating subscriber could top up every `N - 1` blocks to block collection, while an honest subscriber topping up when `Bt - Bp > G` risks a temporary gap. | `demo-api` grants access strictly per committed payment within `(effectiveTip - (N + G), effectiveTip]` (Decision 9), never from vault existence. SDK/UI recommend topping up within `G` blocks of a payment and warn of the exact `Bt - Bp - G` gap outside `G`. |
+| **Payout / refund type-script griefing** | Hostile keeper/closer attaches an `output-only` type script to the successor, CKB payout, or `close` refund so the recipient can never spend it (verified on CadencePay v3). | CKB collect/close count only outputs with `type == None`; xUDT collect/close count only outputs with `type == Some(T)` (or `type == None` for plain-CKB capacity refund in xUDT close). |
+| **Non-empty data wallet-hiding & mode overlap** | Attaching >=1 junk byte to a plain CKB payout/refund hides it from CCC's `outputDataLenRange: [0, 1]` wallet queries; non-empty data on a CKB vault input makes `occupied` grow and overlaps `collect` with `close`; >16B xUDT tail data breaks clean 16B filtering or risks heap OOM. | `is_clean_plain_ckb_cell` requires `data_empty` on CKB vault input, successor, payout, and plain-CKB refund; `is_clean_udt_cell` requires exact 16B data on xUDT vault collect, successor, payout, and `T` refund (while provider input netting counts all `T` inputs >=16B so inputs are never undercounted). Malformed-data vaults (`!input_data_empty` in CKB or `>16B` in xUDT) with `free_balance >= amount` reject both `collect` (`BadInputData`) and `close` (`BalanceSufficient`), keeping modes disjoint and reserving recovery to Owner Mode (`cancel`/`rescue`); only depleted malformed-data vaults (`free_balance < amount`) can be closed permissionlessly. |
+| **Multi-vault / cross-deployment shared payout or refund** | Packing two vaults (same group, different groups, different `hash_type`, or old + new deployment) into one tx so both groups count one payout or one `close` refund. | Decision 3: in non-owner mode, `resolve_mode` + stack `[u8; 48]` `extract_script_code_hash` (verifying `total_len >= 53`, `header[0..4] == total_len`, `off0/off1/off2 == 16/48/49`) + `is_vault_code` enforce `vault_input_count == 1` and `vault_output_count <= 1` across `self_code_hash ∪ PREVIOUS_DEPLOY_DATA_HASHES` for all `hash_type` values. |
+| **Signature-free `owner_lock` (ACP / OmniLock flags)** | An `owner_lock` using Anyone-Can-Pay or OmniLock ACP/Admin/`0xFC` can be put into tx inputs by anyone without a signature, unlocking Owner Mode. | SDK enforces a strict allowlist (code hash + args rules): `Secp256k1Blake160` (20B) and `OmniLock` auth `0x12` flags `0x00` (22B). Documented as an L1 limit since the lock sees only the 32B hash. |
+| **Owner-mode 0-cell deadlock & xUDT burn** | Spending the owner's last plain-CKB cell at `owner_lock` prevents `cancel`/`rescue` until re-funded; pulling a typed cell or omitting UDT change under `completeFeeBy` burns xUDT tokens. | SDK selects plain-CKB auth cells (`scriptLenRange: [0, 1]`, `outputDataLenRange: [0, 1]`), uses `completeFeeChangeToLock(signer, ownerLock, rate)`, explicitly returns all xUDT change/balances, and warns before consuming the last plain-CKB cell. |
+| **Sybil `cancel vault_A + create vault_B` shared payment** | One tx cancels `vault_A` (owner mode) and creates `vault_B` while paying `1 × amount`, tricking a naive tx search into granting access to both A and B. | Decision 9 requires exactly 1 vault output matching the caller's exact 88B `offer_vault_lock`, and either 0 vault inputs or 1 vault input matching the same `offer_vault_lock`. |
+| **Hostile 402 offer or caller** | Malicious provider offering `period = 1` block; phishing a bare nonce; forging `Origin`/`Host`; concurrent nonce replay; nonce-store flood; malformed hex/`timingSafeEqual` crash; RocksDB `block_range` full-history scan DoS. | SDK refuses offers `< 100` blocks (except explicit devnet flag); `demo-api` reconstructs canonical message from static `DEMO_API_ORIGIN`, atomically pops nonce before `await`, returns `429` without evicting live nonces, validates strict hex/lengths before `verifyMessage`/`timingSafeEqual`, and queries `findTransactions` with `order: "desc"` + early stop + output-first short-circuit + input/RPC caps. |
+
+### 5.3 Additional Edge Cases & Week 10/11 Operational Guardrails
+
+- **Keeper `FEE_PRIVKEY` spam-drain cap (W11):** An attacker could spam depleted or 1-period vaults targeting the provider to trigger repeated `close` tx fees or Variant-B `142–148 CKB` fallback payout cells. The Week 11 Keeper enforces a per-cycle `close`/fallback budget cap and rate limit on `FEE_PRIVKEY`.
+- **0-token xUDT `close` refund format:** `counts_for_udt_close_ckb_refund` permits a 0-token xUDT vault to be closed into either a clean plain-CKB output (`type == None && data_empty`, preferred by SDK/Keeper) or a clean 16-byte 0-token `T` cell (`type == Some(T) && data_len == 16`), both of which remain safely spendable by the owner.
+- **Self-paying vault (`owner_lock_hash == provider_lock_hash`):** Safe on L1 — any `owner_lock` input enters Owner Mode, so non-owner `collect` necessarily has `provider_in == 0` and still enforces exact successor and net payout conservation (to be covered in Week 10 `ckb-testtool` tests).
+
+---
+
+## 6. Invariants & Rules Mapped to Verification Tests
+
+### 6.1 On-Chain Invariants (`vault-core` & `autopay-vault-lock`)
+
+| Decision | Invariant | Implementation Entry Point | Verification Tests |
+|---|---|---|---|
+| **Decision 1** | `lock.args` is an exact 88-byte Molecule `VaultConfig` (`provider ‖ owner ‖ u128 amount ‖ u64 period_since`). | `vault_core::decode_vault_config`, `schema/vault.mol` | Unit tests in `vault-core` (88B layout, `20 × 10^18`, 87B/89B → `BadArgs`) + `make check-schema` + SDK codec tests |
+| **Decision 2** | Non-owner `collect`/`close` require `amount > 0`, valid relative block-metric `period_since` (`value > 0`), matching `input_since` flags, and `input_since >= period_since` (read via `Source::GroupInput`). | `vault_core::check_since_and_amount` | `vault-core` 1-test-per-condition suite + `cargo mutants` (0 missed) + W10 `ckb-testtool` raw `u64` & `Inputs[1]` + W11 devnet `Immature` |
+| **Decision 3** | Non-owner mode allows strictly 1 vault input and `<= 1` vault output across `self_code_hash ∪ PREVIOUS_DEPLOY_DATA_HASHES` (all `hash_type`); Owner mode allows batch cancel. | `vault_core::resolve_mode`, `extract_script_code_hash`, `is_vault_code` | `vault-core` mode/layout tests + W10 6 multi-vault / cross-deploy / cross-`hash_type` / owner batch-cancel tests |
+| **Decision 4** | CKB `collect`: empty vault input data, `Output[0]` identical lock / no type / empty data / `cap == input - amount` and `input - occupied >= amount`, provider net receipt `>= amount` on clean plain-CKB outputs (`type == None && data_empty`). | `vault_core::check_collect_ckb`, `is_clean_plain_ckb_cell`, `checked_add_u128` | `vault-core` CKB collect + mutation tests + W10 ≥22 CKB attack tests |
+| **Decision 5 (L1)** | Any input carrying `lock_hash == owner_lock_hash` immediately enters Owner Mode (`Ok(())`). | `vault_core::resolve_mode` (`has_owner_input == true`) | `vault-core` mode tests + W10 owner cancel / partial withdraw / owner-output-only rejection |
+| **Decision 10** | xUDT `collect`: exact 16B vault input & `Output[0]` successor, exact type `T`, unchanged CKB capacity, `succ_tokens == in_tokens - amount`, provider net `T` receipt `>= amount` (clean 16B outputs, `>= 16B` inputs). | `vault_core::check_collect_udt`, `is_clean_udt_cell`, `UdtDataRead`, `parse_u128_le` | `vault-core` xUDT collect + mutation tests + W10 ≥11 real-xUDT tests |
+| **Decision 11** | Permissionless `close`: due (`check_since_and_amount`), depleted (`input_cap - occupied < amount` or `input_tokens < amount`), 0 vault outputs, full owner refund on clean outputs (`(None && empty)` or in xUDT also `(Some(T) && 16B)`). | `vault_core::check_close_ckb`, `check_close_udt`, `counts_for_udt_close_ckb_refund` | `vault-core` close + mutation tests + W10 ≥9 close attack tests + 0-token plain-CKB refund |
+
+### 6.2 Off-Chain Rules (`packages/sdk`, `keeper`, `demo-api`, `app`)
+
+| Decision | Off-Chain Rule | Verification Tests (W11) |
+|---|---|---|
+| **Decision 5 (SDK)** | Owner lock allowlist (`Secp256k1Blake160` 20B, `OmniLock` `0x12` flags `0x00` 22B); plain-CKB auth input selection; explicit xUDT change/return outputs; `completeFeeChangeToLock`; 0-cell warning. | SDK unit tests (reject ACP/OmniLock flags/`0xFC`/`0x01`, plain-CKB filter, UDT conservation) + devnet E2E |
+| **Decision 6** | Standalone `rescue` CLI needing only RPC URL + owner key (and >=1 plain-CKB cell at `owner_lock`). | Devnet `rescue` acceptance test while Keeper is stopped |
+| **Decision 7** | Dynamic CKB minimum amount (`providerLock.occupiedSize`), `fee_lock != provider_lock`, raw `get_cells` scan, serialized submission, `client.cache.clear()` RBF recovery, 2-signer `prepareTransaction` order + 0-cell xUDT fallback. | W10 fee-from-provider `Underpaid` test + W11 keeper sequential / 2-signer merge / 0-cell fallback / RBF recovery tests |
+| **Decision 9** | Payment-based 402 access: exact caller `offer_vault_lock` output + 0/1 matching input (anti-Sybil), `order: "desc"` early-stop + `MAX_TXS_PER_CHECK`, output-first short-circuit, `getTransactionNoCache`, `effectiveTip = min(nodeTip, indexerTip)`, `get_indexer_tip` sync. | `demo-api` unit tests (Sybil cancel+create, top-up & post-cancel, early-stop, caps, reorg/lag) |
+| **Decision 12** | Offer min 100 blocks; static `DEMO_API_ORIGIN` canonical message; atomic nonce consume + `429` cap; `CkbSecp256k1` & `EvmPersonal` strict validation; length-checked `timingSafeEqual` HMAC session; `Cache-Control: no-store`; configurable `G`. | `demo-api` auth/nonce/HMAC/CORS/boundary (`N+G-1` vs `N+G`) tests + SDK offer validation tests |

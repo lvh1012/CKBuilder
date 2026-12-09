@@ -1,0 +1,10 @@
+array Byte32 [byte; 32];
+array Uint64 [byte; 8];
+array Uint128 [byte; 16];
+
+struct VaultConfig {
+    provider_lock_hash: Byte32,
+    owner_lock_hash: Byte32,
+    amount: Uint128,
+    period_since: Uint64,
+}

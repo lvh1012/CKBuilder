@@ -1,0 +1,20 @@
+[workspace]
+members = [
+    "contracts/vault-core",
+    "contracts/autopay-vault-lock",
+    "tests",
+]
+exclude = [
+    "docs/spikes/xudt-vault",
+    "docs/spikes/xudt-vault/lock",
+    "docs/spikes/s6-molecule-nostd",
+    "docs/spikes/vault-core-mutants",
+]
+resolver = "2"
+
+[profile.release]
+opt-level = "z"
+codegen-units = 1
+debug = 2
+overflow-checks = true
+strip = false

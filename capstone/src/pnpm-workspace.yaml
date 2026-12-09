@@ -1,0 +1,9 @@
+packages:
+  - "packages/*"
+  - "keeper"
+  - "demo-api"
+  - "app"
+allowBuilds:
+  esbuild: true
+  secp256k1: false
+  unrs-resolver: true

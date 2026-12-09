@@ -1,0 +1,49 @@
+{
+  "syntax_version": {
+    "version": 1
+  },
+  "namespace": "vault",
+  "imports": [],
+  "declarations": [
+    {
+      "type": "array",
+      "name": "Byte32",
+      "item": "byte",
+      "item_count": 32
+    },
+    {
+      "type": "array",
+      "name": "Uint64",
+      "item": "byte",
+      "item_count": 8
+    },
+    {
+      "type": "array",
+      "name": "Uint128",
+      "item": "byte",
+      "item_count": 16
+    },
+    {
+      "type": "struct",
+      "name": "VaultConfig",
+      "fields": [
+        {
+          "name": "provider_lock_hash",
+          "type": "Byte32"
+        },
+        {
+          "name": "owner_lock_hash",
+          "type": "Byte32"
+        },
+        {
+          "name": "amount",
+          "type": "Uint128"
+        },
+        {
+          "name": "period_since",
+          "type": "Uint64"
+        }
+      ]
+    }
+  ]
+}

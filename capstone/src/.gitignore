@@ -1,0 +1,17 @@
+# Rust & contract build outputs
+build/
+target/
+failed_txs/
+mutants.out/
+mutants.out.old/
+
+# Node / pnpm / Next.js outputs
+node_modules/
+.next/
+dist/
+
+# Secrets & local environment
+.env
+.env.*
+.privkey
+*.privkey
