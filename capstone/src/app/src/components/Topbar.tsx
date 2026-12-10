@@ -3,6 +3,8 @@ import { Icon } from "./ui";
 
 export type Tab = "subscriber" | "provider";
 
+const DOCS_URL = "https://github.com/lvh1012/CKBuilder/blob/main/capstone/src/README.md";
+
 // `storage` only fires in the *other* tabs, so this mirrors a change made elsewhere. key === null means storage.clear().
 function syncTheme(e: StorageEvent) {
   if (e.key !== null && e.key !== "theme") return;
@@ -75,6 +77,16 @@ export function Topbar({ tab, onTabChange, connected, walletName, onConnect, onD
         </div>
 
         <div className="topbar-actions">
+          <a
+            className="btn btn-ghost btn-icon"
+            href={DOCS_URL}
+            target="_blank"
+            rel="noreferrer"
+            title="Documentation on GitHub"
+          >
+            <Icon name="github" size={18} />
+            <span className="sr-only">Documentation on GitHub (opens in a new tab)</span>
+          </a>
           <button
             type="button"
             className="btn btn-ghost btn-icon theme-toggle"
