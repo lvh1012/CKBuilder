@@ -9,9 +9,12 @@ mutants.out.old/
 node_modules/
 .next/
 dist/
+*.tsbuildinfo
+next-env.d.ts
 
 # Secrets & local environment
 .env
 .env.*
+!.env.example
 .privkey
 *.privkey

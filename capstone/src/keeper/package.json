@@ -6,10 +6,17 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "dependencies": {
-    "@autopay/sdk": "workspace:*"
+    "@autopay/sdk": "workspace:*",
+    "@ckb-ccc/core": "1.24.0",
+    "@ckb-ccc/shell": "1.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json && node --test test/*.test.mjs",
+    "start": "node dist/cli.js"
   }
 }

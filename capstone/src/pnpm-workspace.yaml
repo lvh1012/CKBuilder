@@ -4,6 +4,7 @@ packages:
   - "demo-api"
   - "app"
 allowBuilds:
+  core-js: false
   esbuild: true
   secp256k1: false
   unrs-resolver: true
