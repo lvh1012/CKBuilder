@@ -1,57 +1,45 @@
 /* ───────────── Design tokens ─────────────
-   Style: Minimalism / Swiss, dark-first. Gold = primary action, never used for status alone.
-   Every text/background pair below is ≥ 4.5:1 (UI borders/rings ≥ 3:1). */
+   Style: Minimalism / Swiss. Follows the system scheme; the topbar toggle pins an override
+   through <meta name="color-scheme"> (see Topbar.tsx). Gold = primary action, never used for status alone.
+   Every text/background pair below is ≥ 4.5:1 (UI borders/rings ≥ 3:1). Pairs read light-dark(light, dark). */
 :root {
-  color-scheme: dark;
-  --bg: #0a0f1c;
-  --surface: #111827;
-  --surface-2: #172033;
-  --surface-3: #202b42;
-  --border: #243047;
-  --border-strong: #3a4a66;
-  --text: #f1f5f9;
-  --text-2: #cbd5e1;
-  --muted: #94a3b8;
+  color-scheme: light dark;
+  --bg: light-dark(#f4f6fa, #0a0f1c);
+  --surface: light-dark(#ffffff, #111827);
+  --surface-2: light-dark(#f2f5f9, #172033);
+  --surface-3: light-dark(#e7ecf3, #202b42);
+  --border: light-dark(#dfe5ee, #243047);
+  --border-strong: light-dark(#c3ccdb, #3a4a66);
+  --field-border: light-dark(#818ea3, #576680); /* input boundary: ≥ 3:1 against bg and surface (WCAG 1.4.11) */
+  --text: light-dark(#0f172a, #f1f5f9);
+  --text-2: light-dark(#334155, #cbd5e1);
+  --muted: light-dark(#566780, #94a3b8);
 
   --primary: #f59e0b;
-  --primary-hover: #fbbf24;
+  --primary-hover: light-dark(#d97706, #fbbf24);
   --on-primary: #111827;
-  --primary-ink: #fbbf24; /* gold as text/icon on dark surfaces */
-  --ring: #fbbf24;
+  --primary-ink: light-dark(#b45309, #fbbf24); /* gold as text/icon: darker on light surfaces */
+  --ring: light-dark(#b45309, #fbbf24);
 
-  --success: #34d399;
-  --warn: #fb923c;
-  --danger: #f87171;
-  --info: #60a5fa;
+  --success: light-dark(#047857, #34d399);
+  --warn: light-dark(#b23c0b, #fb923c);
+  --danger: light-dark(#b91c1c, #f87171);
+  --info: light-dark(#1d4ed8, #60a5fa);
 
-  --shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 12px 32px rgb(0 0 0 / 0.25);
+  --shadow:
+    0 1px 2px light-dark(rgb(15 23 42 / 0.06), rgb(0 0 0 / 0.35)),
+    0 12px 32px light-dark(rgb(15 23 42 / 0.06), rgb(0 0 0 / 0.25));
   --radius: 14px;
   --radius-sm: 10px;
   --max: 1200px;
-}
 
-[data-theme="light"] {
-  color-scheme: light;
-  --bg: #f4f6fa;
-  --surface: #ffffff;
-  --surface-2: #f2f5f9;
-  --surface-3: #e7ecf3;
-  --border: #dfe5ee;
-  --border-strong: #c3ccdb;
-  --text: #0f172a;
-  --text-2: #334155;
-  --muted: #566780;
+  /* Resolved scheme for non-color branching via style queries (system preference + override). */
+  --scheme: light;
+  @media (prefers-color-scheme: dark) { --scheme: dark; }
 
-  --primary-hover: #d97706;
-  --primary-ink: #b45309;
-  --ring: #b45309;
-
-  --success: #047857;
-  --warn: #c2410c;
-  --danger: #b91c1c;
-  --info: #1d4ed8;
-
-  --shadow: 0 1px 2px rgb(15 23 42 / 0.06), 0 12px 32px rgb(15 23 42 / 0.06);
+  /* <meta> is only a hint and author CSS wins, so map the override back to the property. */
+  &:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; --scheme: dark; }
+  &:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; --scheme: light; }
 }
 
 /* Shared by .badge and .alert */
@@ -157,9 +145,12 @@ code { background: var(--surface-3); padding: 1px 6px; border-radius: 6px; }
   }
 }
 
+/* Shows the icon of the scheme you would switch to. Base = dark look, so browsers without style queries stay usable. */
 .theme-toggle .i-moon { display: none; }
-[data-theme="light"] .theme-toggle .i-sun { display: none; }
-[data-theme="light"] .theme-toggle .i-moon { display: block; }
+@container style(--scheme: light) {
+  .theme-toggle .i-sun { display: none; }
+  .theme-toggle .i-moon { display: block; }
+}
 
 /* ───────────── Layout ───────────── */
 .container { max-width: var(--max); margin: 0 auto; padding: 28px 20px 72px; }
@@ -206,6 +197,7 @@ code { background: var(--surface-3); padding: 1px 6px; border-radius: 6px; }
 .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 @media (pointer: coarse) {
+  .input { min-height: 48px; font-size: 1rem; } /* < 16px makes iOS Safari zoom the page on focus */
   .btn, .segmented button { min-height: 44px; }
   .btn-icon { width: 44px; }
   .btn-icon.btn-sm { min-height: 44px; width: 44px; }
@@ -286,16 +278,16 @@ code { background: var(--surface-3); padding: 1px 6px; border-radius: 6px; }
 
 .input {
   width: 100%; min-width: 0; min-height: 42px; padding: 9px 12px; border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
+  border: 1px solid var(--field-border); background: var(--bg); color: var(--text);
   font: inherit; font-size: 0.9375rem; transition: border-color 0.18s ease;
 }
 .input:hover { border-color: var(--muted); }
-.input::placeholder { color: var(--muted); opacity: 0.75; }
+.input::placeholder { color: var(--muted); opacity: 1; } /* Firefox dims placeholders by default; --muted alone is ≥ 4.5:1 */
 .input-group { display: flex; }
 .input-group .input { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
 .input-suffix {
   display: grid; place-items: center; padding: 0 14px; flex: none;
-  border: 1px solid var(--border-strong); border-left: 0; border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  border: 1px solid var(--field-border); border-left: 0; border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--surface-2); color: var(--muted); font-size: 0.8125rem; font-weight: 600;
 }
 .row { display: flex; gap: 8px; align-items: stretch; }

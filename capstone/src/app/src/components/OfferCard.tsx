@@ -114,7 +114,13 @@ export function OfferCard({
       </div>
 
       <div className="stack">
-        <div className="field">
+        <form
+          className="field"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onFetch();
+          }}
+        >
           <label className="label" htmlFor="api-url">
             Demo API URL
           </label>
@@ -127,20 +133,22 @@ export function OfferCard({
               placeholder="http://localhost:4020"
               inputMode="url"
               autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
               spellCheck={false}
+              enterKeyHint="go"
             />
             <button
-              type="button"
+              type="submit"
               className="btn btn-primary"
               disabled={offerLoading}
               aria-busy={offerLoading}
-              onClick={onFetch}
             >
               {offerLoading && <Spinner />}
               {offerLoading ? "Fetching…" : "Fetch 402 offer"}
             </button>
           </div>
-        </div>
+        </form>
 
         {wakeNotice && (
           <Alert tone="info" busy>

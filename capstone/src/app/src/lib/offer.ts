@@ -150,7 +150,6 @@ export async function fetchApiWithColdStart(
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    const controller = new AbortController();
     const wakeTimer = setTimeout(() => {
       onWakeNotice(
         attempt === 1
@@ -158,10 +157,9 @@ export async function fetchApiWithColdStart(
           : "Still waking up Demo API (retry 2/2)...",
       );
     }, 3_500);
-    const timeoutTimer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
 
     try {
-      const res = await fetch(url, { ...init, signal: controller.signal });
+      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS) });
       if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < MAX_ATTEMPTS) {
         onWakeNotice(`Demo API returned HTTP ${res.status} while waking up; retrying in 3s...`);
         await new Promise((r) => setTimeout(r, 3_000));
@@ -177,7 +175,6 @@ export async function fetchApiWithColdStart(
       }
     } finally {
       clearTimeout(wakeTimer);
-      clearTimeout(timeoutTimer);
     }
   }
 

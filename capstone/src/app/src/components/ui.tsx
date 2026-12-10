@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { shortHex } from "../lib/format";
 
 const EXPLORER_TX = "https://pudge.explorer.nervos.org/transaction/";
@@ -145,31 +145,37 @@ export function Alert({
 
 /** Hashes and addresses are shown truncated; this gives access to the full value. */
 export function CopyButton({ value, label }: { value: string; label: string }) {
-  const [copied, setCopied] = useState(false);
+  const [status, setStatus] = useState<"copied" | "failed" | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   async function copy() {
+    let next: "copied" | "failed" = "copied";
     try {
       await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
     } catch {
-      // Clipboard API is unavailable on insecure origins; the full value stays selectable elsewhere.
+      next = "failed"; // clipboard is missing on insecure origins and rejected when permission is denied
     }
+    setStatus(next);
+    clearTimeout(timer.current); // repeated clicks restart the window instead of stacking timers
+    timer.current = setTimeout(() => setStatus(null), 2000);
   }
 
+  // The live region sits beside the button: a button's children are presentational, so a status inside it is not reliably announced.
   return (
-    <button
-      type="button"
-      className="btn btn-ghost btn-icon btn-sm"
-      aria-label={`Copy ${label}`}
-      title={`Copy ${label}`}
-      onClick={() => void copy()}
-    >
-      <Icon name={copied ? "check" : "copy"} />
+    <>
+      <button
+        type="button"
+        className="btn btn-ghost btn-icon btn-sm"
+        aria-label={`Copy ${label}`}
+        title={`Copy ${label}`}
+        onClick={() => void copy()}
+      >
+        <Icon name={status === "copied" ? "check" : status === "failed" ? "error" : "copy"} />
+      </button>
       <span className="sr-only" role="status">
-        {copied ? "Copied" : ""}
+        {status === "copied" ? "Copied" : status === "failed" ? "Copy failed" : ""}
       </span>
-    </button>
+    </>
   );
 }
 

@@ -83,7 +83,13 @@ export function ProviderView({
           </div>
         </div>
         <div className="stack">
-          <div className="field">
+          <form
+            className="field"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onScan();
+            }}
+          >
             <label className="label" htmlFor="provider-addr">
               Provider CKB address <span className="muted">(optional)</span>
             </label>
@@ -95,15 +101,17 @@ export function ProviderView({
                 onChange={(e) => onFilterAddrChange(e.target.value)}
                 placeholder="ckt1…"
                 autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
                 spellCheck={false}
+                enterKeyHint="go"
                 aria-describedby="provider-addr-hint"
               />
               <button
-                type="button"
+                type="submit"
                 className="btn btn-primary"
                 disabled={!connected || scanning}
                 aria-busy={scanning}
-                onClick={onScan}
               >
                 {scanning && <Spinner />}
                 {scanning ? "Scanning…" : "Scan vaults"}
@@ -112,7 +120,7 @@ export function ProviderView({
             <span id="provider-addr-hint" className="hint">
               Defaults to the fetched offer&apos;s provider, or your connected wallet.
             </span>
-          </div>
+          </form>
           <ActionMessage message={actionMessage} />
         </div>
       </section>

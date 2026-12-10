@@ -2,11 +2,20 @@ import { Icon } from "./ui";
 
 export type Tab = "subscriber" | "provider";
 
+// Switches to the opposite of the scheme currently rendered. A choice equal to the system preference is
+// stored as "no override" so the page keeps following the OS (e.g. automatic day/night switching).
 function toggleTheme() {
-  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
-  document.documentElement.dataset.theme = next;
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+  if (!meta) return;
+  const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  const current = meta.content === "light" || meta.content === "dark" ? meta.content : system;
+  const next = current === "dark" ? "light" : "dark";
+  const override = next === system ? null : next;
+
+  meta.content = override ?? "light dark";
   try {
-    localStorage.setItem("theme", next);
+    if (override) localStorage.setItem("theme", override);
+    else localStorage.removeItem("theme");
   } catch {
     // Storage blocked (private mode): the choice still applies for this session.
   }

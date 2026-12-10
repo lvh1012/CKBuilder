@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { IBM_Plex_Mono, IBM_Plex_Sans } from "next/font/google";
 import "./globals.css";
@@ -22,8 +22,11 @@ export const metadata: Metadata = {
     "Non-custodial L1 recurring payments on Nervos CKB with HTTP 402 access control (CKB & xUDT)",
 };
 
-// Runs before first paint so the saved (or system) theme never flashes the wrong palette.
-const THEME_INIT = `try{var t=localStorage.getItem("theme")||(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark");document.documentElement.dataset.theme=t}catch(e){}`;
+// "light dark" = follow the system; the Topbar toggle swaps it for a pinned "light" / "dark".
+export const viewport: Viewport = { colorScheme: "light dark" };
+
+// Runs before first paint so a pinned theme never flashes the wrong palette. No stored value = follow the system.
+const THEME_INIT = `try{var t=localStorage.getItem("theme");if(t)document.querySelector('meta[name="color-scheme"]').content=t}catch(e){}`;
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
