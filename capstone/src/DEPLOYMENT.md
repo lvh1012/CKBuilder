@@ -4,7 +4,7 @@ This guide deploys all three off-chain components against the immutable **Pudge 
 
 | Component | Free SaaS Host | Packaging / Trigger | Secrets Isolation |
 |---|---|---|---|
-| **Web UI (`app/`)** | **Vercel Free** (`*.vercel.app`) | [app/vercel.json](app/vercel.json) (Next.js 16 + pnpm monorepo) | Public env only (`NEXT_PUBLIC_DEMO_API_URL`) |
+| **Web UI (`app/`)** | **Vercel Free** (`*.vercel.app`) | [app/vercel.json](app/vercel.json) (Next.js 16 + pnpm monorepo) | Public env only (`NEXT_PUBLIC_DEMO_API_URL`, `NEXT_PUBLIC_CKB_RPC_URL`) |
 | **Demo API (`demo-api/`)** | **Render Free Web Service** (`*.onrender.com`) | Multi-stage [demo-api/Dockerfile](demo-api/Dockerfile) + root [render.yaml](../../render.yaml) (`autoDeploy: false`) | `DEMO_API_HMAC_SECRET` only (no private keys!) |
 | **Keeper (`keeper/`)** | **GitHub Actions Cron** (`*/5 * * * *` + manual) | [.github/workflows/autopay-keeper.yml](../../.github/workflows/autopay-keeper.yml) (`keeper --once`) | `FEE_PRIVKEY` (+ optional `PROVIDER_PRIVKEY`) isolated in GitHub Secrets |
 | **CI-Gated CD** | **GitHub Actions CD** | [.github/workflows/capstone-cd.yml](../../.github/workflows/capstone-cd.yml) | Runs `build + typecheck + test + docker build` gate before calling Render & Vercel Deploy Hooks + live `402`/CORS smoke tests |
@@ -56,6 +56,7 @@ This generates two distinct Secp256k1 Pudge Testnet accounts (`FEE_ADDRESS != PR
    Vercel automatically picks up [capstone/src/app/vercel.json](app/vercel.json) (`pnpm install --frozen-lockfile`, builds `@autopay/sdk` then `@autopay/app`).
 4. Add Environment Variable:
    - `NEXT_PUBLIC_DEMO_API_URL` = `https://<your-render-service>.onrender.com` (exact Render HTTPS origin from Step 2, no trailing slash).
+   - `NEXT_PUBLIC_CKB_RPC_URL` = `https://testnet.ckbapp.dev/` (CKB Testnet JSON-RPC node for the wallet connector; when unset, CCC falls back to its default `testnet.ckb.dev`). It is inlined at build time, so redeploy after changing it.
 5. *(Recommended for CI-gated CD)* In Vercel **Project Settings → Git**, turn off automatic production deploys (or set Ignored Build Step) so GitHub Actions CD controls production rollouts, then create a **Deploy Hook** in **Project Settings → Git → Deploy Hooks** (branch `main`) and copy the URL (`VERCEL_DEPLOY_HOOK_URL`).
 6. Deploy and copy your live Vercel URL: `https://<your-app>.vercel.app`.
 

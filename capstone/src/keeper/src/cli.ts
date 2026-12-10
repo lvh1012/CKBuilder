@@ -72,9 +72,9 @@ async function main(): Promise<void> {
     ) as DevnetSystemScriptsInput;
     client = createDevnetClient(rpcUrl, sysJson);
   } else if (network === "mainnet") {
-    client = new ccc.ClientPublicMainnet({ url: rpcUrl });
+    client = ccc.ClientPublicMainnet.open({ urls: [rpcUrl] }).value;
   } else {
-    client = new ccc.ClientPublicTestnet({ url: rpcUrl });
+    client = ccc.ClientPublicTestnet.open({ urls: [rpcUrl] }).value;
   }
 
   const feePrivKey = parseHexKey("FEE_PRIVKEY", true)!;

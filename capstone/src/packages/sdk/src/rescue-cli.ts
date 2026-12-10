@@ -219,9 +219,9 @@ function createClientForNetwork(opts: RescueCliOptions): ccc.Client {
     return createDevnetClient(opts.rpcUrl, sysJson);
   }
   if (opts.network === "mainnet") {
-    return new ccc.ClientPublicMainnet({ url: opts.rpcUrl });
+    return ccc.ClientPublicMainnet.open({ urls: [opts.rpcUrl] }).value;
   }
-  return new ccc.ClientPublicTestnet({ url: opts.rpcUrl });
+  return ccc.ClientPublicTestnet.open({ urls: [opts.rpcUrl] }).value;
 }
 
 export async function runRescueCli(

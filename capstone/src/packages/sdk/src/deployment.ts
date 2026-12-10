@@ -195,8 +195,5 @@ export function createDevnetClient(
     scripts[ccc.KnownScript.TypeId] = toScriptInfoLike(sys.type_id);
   }
 
-  return new ccc.ClientPublicTestnet({
-    url: rpcUrl,
-    scripts,
-  });
+  return ccc.ClientPublicTestnet.open({ urls: [rpcUrl], scripts }).value;
 }

@@ -47,6 +47,13 @@ const DEFAULT_API_URL =
 const ALLOW_SHORT_PERIOD_DEVNET =
   process.env.NEXT_PUBLIC_ALLOW_SHORT_PERIOD_DEVNET === "true";
 
+// When unset, CCC falls back to its own default nodes (wss://testnet.ckb.dev first in browsers).
+// Opened once and never disposed: the client lives as long as the page.
+const ckbClient = ccc.ClientPublicTestnet.open(
+  process.env.NEXT_PUBLIC_CKB_RPC_URL
+    ? { urls: [process.env.NEXT_PUBLIC_CKB_RPC_URL] }
+    : undefined,
+).value;
 
 function DashboardInner() {
   const { open, disconnect, wallet } = ccc.useCcc();
@@ -732,7 +739,7 @@ function DashboardInner() {
 
 export function AutopayDashboard() {
   return (
-    <ccc.Provider name="CKB Autopay Vault">
+    <ccc.Provider name="CKB Autopay Vault" defaultClient={ckbClient}>
       <DashboardInner />
     </ccc.Provider>
   );
