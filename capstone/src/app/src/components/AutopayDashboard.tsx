@@ -24,6 +24,7 @@ import {
   type VaultCellInfo,
   type VaultOffer,
 } from "@autopay/sdk";
+import { Alert, Badge, CopyButton, Icon, Spinner } from "./ui";
 
 const EXPLORER_TX = "https://pudge.explorer.nervos.org/transaction/";
 const DEFAULT_API_URL =
@@ -45,13 +46,15 @@ type SyncStage =
   | "error";
 
 const SYNC_STEPS: Array<{ key: SyncStage; label: string }> = [
-  { key: "idle", label: "Idle" },
   { key: "signing", label: "Signing" },
   { key: "pending", label: "Pending" },
   { key: "proposed", label: "Proposed" },
   { key: "committed", label: "Committed" },
-  { key: "indexer_synced", label: "Indexer Synced" },
+  { key: "indexer_synced", label: "Indexed" },
 ];
+
+// While any of these is current, a vault transaction is still in flight.
+const SYNC_IN_FLIGHT: SyncStage[] = ["signing", "pending", "proposed", "committed"];
 
 interface OfferChallengeResponse {
   error?: string;
@@ -108,6 +111,39 @@ function estimateMinutes(blocks: bigint): string {
 
 function shortHex(h: string): string {
   return h.length > 18 ? `${h.slice(0, 10)}...${h.slice(-8)}` : h;
+}
+
+// The hash may come from an untrusted API response, so only well-formed tx hashes become links.
+function TxLink({ hash, suffix = "" }: { hash: string; suffix?: string }) {
+  if (!HEX_32B_RE.test(hash)) return <span className="mono">{shortHex(hash)}</span>;
+  return (
+    <a className="mono" href={EXPLORER_TX + hash} target="_blank" rel="noreferrer">
+      {shortHex(hash)}
+      {suffix} <Icon name="external" size={12} />
+      <span className="sr-only"> (opens in explorer)</span>
+    </a>
+  );
+}
+
+function formatAmount(n: bigint, isCkb: boolean): string {
+  return isCkb ? `${formatCkb(n)} CKB` : `${n.toString()} units`;
+}
+
+function vaultBalance(v: VaultCellInfo): bigint {
+  if (v.cell.cellOutput.type == null) return v.cell.cellOutput.capacity;
+  const bytes = ccc.bytesFrom(v.cell.outputData);
+  // xUDT amount is a little-endian u128 at the start of cell data.
+  return bytes.length >= 16 ? ccc.numFromBytes(bytes.slice(0, 16)) : 0n;
+}
+
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  document.documentElement.dataset.theme = next;
+  try {
+    localStorage.setItem("theme", next);
+  } catch {
+    // Storage blocked (private mode): the choice still applies for this session.
+  }
 }
 
 function tryDecodePeriod(periodSince: bigint): bigint | null {
@@ -268,22 +304,30 @@ async function fetchApiWithColdStart(
 }
 
 function SyncProgress({ stage, errorText }: { stage: SyncStage; errorText: string }) {
+  if (stage === "idle") return null;
   const currentIdx = SYNC_STEPS.findIndex((s) => s.key === stage);
   return (
-    <div>
-      <div className="stepper">
+    <div className="stack" style={{ gap: 12 }}>
+      <ol className="progress" aria-label="Transaction progress">
         {SYNC_STEPS.map((s, idx) => {
           const isDone = stage === "indexer_synced" || (currentIdx > idx && stage !== "error");
           const isActive = currentIdx === idx && stage !== "indexer_synced" && stage !== "error";
-          const cls = isDone ? "step step-done" : isActive ? "step step-active" : "step";
           return (
-            <div key={s.key} className={cls}>
+            <li
+              key={s.key}
+              className={isDone ? "done" : isActive ? "active" : undefined}
+              aria-current={isActive ? "step" : undefined}
+            >
+              <span className="node">
+                {isDone ? <Icon name="check" size={14} /> : isActive ? <Spinner /> : idx + 1}
+              </span>
               {s.label}
-            </div>
+              <span className="sr-only">{isDone ? " (done)" : isActive ? " (in progress)" : ""}</span>
+            </li>
           );
         })}
-      </div>
-      {errorText && <div className="alert alert-danger">{errorText}</div>}
+      </ol>
+      {errorText && <Alert tone="danger">{errorText}</Alert>}
     </div>
   );
 }
@@ -292,7 +336,6 @@ function DashboardInner() {
   const { open, disconnect, wallet } = ccc.useCcc();
   const signer = ccc.useSigner();
 
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [tab, setTab] = useState<"subscriber" | "provider">("subscriber");
   const [apiUrl, setApiUrl] = useState(DEFAULT_API_URL);
 
@@ -329,10 +372,13 @@ function DashboardInner() {
   const [actionBusy, setActionBusy] = useState(false);
   const [modifyInputs, setModifyInputs] = useState<Record<string, string>>({});
   const [providerFilterAddr, setProviderFilterAddr] = useState("");
+  const [cancelConfirmKey, setCancelConfirmKey] = useState<string | null>(null);
 
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-  }, [theme]);
+  // Per-action loading flags so every async button can show progress instead of silently waiting.
+  const [offerLoading, setOfferLoading] = useState(false);
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [scanning, setScanning] = useState(false);
 
   const sdkOffer = parsedOffer?.sdkOffer ?? null;
   const graceBlocks = parsedOffer?.graceBlocks ?? 15n;
@@ -341,6 +387,7 @@ function DashboardInner() {
     setOfferError("");
     setOfferValidated(false);
     setApiWakeNotice("");
+    setOfferLoading(true);
     try {
       const targetUrl = parseHttpUrl(apiUrl, "Demo API URL");
       const res = await fetchApiWithColdStart(
@@ -378,6 +425,7 @@ function DashboardInner() {
       return null;
     } finally {
       setApiWakeNotice("");
+      setOfferLoading(false);
     }
   }, [apiUrl, signer]);
 
@@ -402,6 +450,7 @@ function DashboardInner() {
   const refreshWalletAndVaults = useCallback(async () => {
     if (!signer) return;
     setOwnerValidationError("");
+    setRefreshing(true);
 
     try {
       const [recAddr, totalBal, currentTip] = await Promise.all([
@@ -442,11 +491,14 @@ function DashboardInner() {
       setSubscriberVaults(owned);
     } catch (err) {
       setVaultActionMsg(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setRefreshing(false);
     }
   }, [signer, sdkOffer]);
 
   const refreshProviderVaults = useCallback(async () => {
     if (!signer) return;
+    setScanning(true);
     try {
       let targetOffer: VaultOffer | null = sdkOffer;
       if (!targetOffer) {
@@ -474,6 +526,8 @@ function DashboardInner() {
       setVaultActionMsg(
         `Provider scan failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+    } finally {
+      setScanning(false);
     }
   }, [signer, sdkOffer, providerFilterAddr]);
 
@@ -621,6 +675,7 @@ function DashboardInner() {
     if (!signer) return;
     setPremiumError("");
     setPremiumResult(null);
+    setUnlockBusy(true);
 
     try {
       const targetUrl = parseHttpUrl(apiUrl, "Demo API URL");
@@ -668,6 +723,7 @@ function DashboardInner() {
       setPremiumError(err instanceof Error ? err.message : String(err));
     } finally {
       setApiWakeNotice("");
+      setUnlockBusy(false);
     }
   }
 
@@ -675,6 +731,7 @@ function DashboardInner() {
     if (!premiumResult) return;
     setPremiumError("");
     setApiWakeNotice("");
+    setUnlockBusy(true);
     try {
       const targetUrl = parseHttpUrl(apiUrl, "Demo API URL");
       const res = await fetchApiWithColdStart(
@@ -696,6 +753,7 @@ function DashboardInner() {
       setPremiumError(err instanceof Error ? err.message : String(err));
     } finally {
       setApiWakeNotice("");
+      setUnlockBusy(false);
     }
   }
 
@@ -813,8 +871,7 @@ function DashboardInner() {
           ckbRecurringPerPeriod += v.config.amount;
         }
       } else {
-        const bytes = ccc.bytesFrom(v.cell.outputData);
-        const bal = bytes.length >= 16 ? ccc.numFromBytes(bytes.slice(0, 16)) : 0n;
+        const bal = vaultBalance(v);
         totalXudtLocked += bal;
         if (bal < v.config.amount) {
           depletedCount += 1;
@@ -838,311 +895,513 @@ function DashboardInner() {
     sdkOffer !== null &&
     sdkOffer.vaultCodeHash.toLowerCase() !== TESTNET_VAULT_DEPLOYMENT.codeHash.toLowerCase();
 
+  const createBlockedReason = !signer
+    ? "Connect your wallet to create a vault."
+    : !ownerLock
+      ? "Your wallet's owner lock is not allowlisted."
+      : !offerValidated
+        ? "Waiting for the offer to pass SDK validation."
+        : payableCharges < 1n
+          ? "Deposit must cover at least one recurring charge."
+          : "";
+  const createInFlight = SYNC_IN_FLIGHT.includes(syncStage);
+
+  const premiumExpiry = premiumResult ? tryParseBigInt(premiumResult.access.expiresAtBlock) : null;
+  const premiumBlocksLeft = premiumExpiry === null ? null : premiumExpiry - tipBlock;
+
+  // Handlers write plain strings and every failure message contains "failed".
+  const actionMsgTone = /failed/i.test(vaultActionMsg) ? "danger" : "info";
+
   return (
-    <div className="container">
-      <header className="header">
-        <div>
-          <h1 style={{ margin: 0, fontSize: "1.45rem" }}>CKB Autopay Vault</h1>
-          <div className="muted">
-            L1 Non-Custodial Recurring Payments (CKB &amp; xUDT) · HTTP 402 Access Gateway
+    <>
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">
+            <span className="brand-mark">
+              <Icon name="vault" size={22} />
+            </span>
+            <div>
+              <span className="brand-name">Autopay Vault</span>
+              <span className="brand-sub">Nervos CKB · Pudge Testnet</span>
+            </div>
           </div>
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <button
-            type="button"
-            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-          >
-            {theme === "dark" ? "Light Mode" : "Dark Mode"}
-          </button>
-          {signer ? (
-            <>
-              <span className="badge badge-ok">{wallet?.name ?? "Connected"}</span>
-              <button type="button" onClick={disconnect}>
-                Disconnect
-              </button>
-            </>
-          ) : (
-            <button type="button" className="primary" onClick={open}>
-              Connect Wallet (MetaMask / CKB)
+
+          <div className="segmented" role="group" aria-label="Dashboard view">
+            <button
+              type="button"
+              aria-pressed={tab === "subscriber"}
+              onClick={() => {
+                setTab("subscriber");
+                setVaultActionMsg(""); // a result from the other tab would be stale here
+              }}
+            >
+              Subscriber
             </button>
-          )}
+            <button
+              type="button"
+              aria-pressed={tab === "provider"}
+              onClick={() => {
+                setTab("provider");
+                setVaultActionMsg("");
+                void refreshProviderVaults();
+              }}
+            >
+              Provider
+            </button>
+          </div>
+
+          <div className="topbar-actions">
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon theme-toggle"
+              aria-label="Toggle light / dark theme"
+              title="Toggle light / dark theme"
+              onClick={toggleTheme}
+            >
+              <Icon name="sun" size={18} className="i-sun" />
+              <Icon name="moon" size={18} className="i-moon" />
+            </button>
+            {signer ? (
+              <>
+                <span className="wallet-pill">
+                  <span className="dot" aria-hidden="true" />
+                  <span className="wallet-name">{wallet?.name ?? "Connected"}</span>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon"
+                  aria-label="Disconnect wallet"
+                  title="Disconnect wallet"
+                  onClick={disconnect}
+                >
+                  <Icon name="logout" size={18} />
+                </button>
+              </>
+            ) : (
+              <button type="button" className="btn btn-primary" onClick={open}>
+                <Icon name="wallet" size={18} />
+                Connect wallet
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
-      <div className="tabs">
-        <button
-          type="button"
-          className={tab === "subscriber" ? "tab-active" : ""}
-          onClick={() => setTab("subscriber")}
-        >
-          Subscriber Dashboard
-        </button>
-        <button
-          type="button"
-          className={tab === "provider" ? "tab-active" : ""}
-          onClick={() => {
-            setTab("provider");
-            void refreshProviderVaults();
-          }}
-        >
-          Provider Dashboard
-        </button>
-      </div>
-
-      {/* Wallet Status Card */}
-      <section className="card" style={{ marginBottom: 16 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <h2 style={{ marginBottom: 4 }}>Pinned Owner Lock &amp; Chain Status</h2>
-          {signer && (
-            <button type="button" onClick={() => void refreshWalletAndVaults()}>
-              Refresh
-            </button>
-          )}
-        </div>
-        {!signer ? (
-          <p className="muted">
-            Connect MetaMask (pinned to OmniLock 0x12, flags 0x00) or a Secp256k1 CKB wallet to
-            create vaults, unlock HTTP 402 endpoints, or manage active subscriptions.
+      <main className="container stack">
+        <div className="page-head">
+          <h1>{tab === "subscriber" ? "Subscriber dashboard" : "Provider dashboard"}</h1>
+          <p className="lead">
+            {tab === "subscriber"
+              ? "Pay for HTTP 402 services straight from your own on-chain vault. Non-custodial: you can top up, withdraw or cancel at any time."
+              : "Monitor the vaults subscribed to your offer, see which are due for collection and which are depleted."}
           </p>
+        </div>
+
+        {/* Wallet & chain status */}
+        {!signer ? (
+          <section className="callout" aria-label="Wallet connection">
+            <span className="callout-icon">
+              <Icon name="wallet" size={22} />
+            </span>
+            <div className="callout-body">
+              <strong>Connect a wallet to get started</strong>
+              <span>
+                Use MetaMask (pinned to OmniLock 0x12, flags 0x00) or a Secp256k1 CKB wallet to
+                create vaults, unlock HTTP 402 endpoints, or manage active subscriptions.
+              </span>
+            </div>
+            <button type="button" className="btn btn-primary" onClick={open}>
+              <Icon name="wallet" size={18} />
+              Connect wallet
+            </button>
+          </section>
         ) : (
-          <div className="kv">
-            <span className="muted">Recommended Address</span>
-            <span className="mono break-all">{ownerAddress || "..."}</span>
-            <span className="muted">Owner Lock Status</span>
-            <span>
-              {ownerLock ? (
-                <span className="badge badge-ok">
-                  Allowlisted ({ownerLock.args.length === 46 ? "OmniLock 0x12" : "Secp256k1Blake160"})
+          <section className="stack" style={{ gap: 12 }} aria-label="Wallet and chain status">
+            <div className="stats">
+              <div className="stat">
+                <span className="stat-label">Owner lock</span>
+                <div>
+                  {ownerLock ? (
+                    <Badge tone="ok">
+                      Allowlisted ·{" "}
+                      {ownerLock.args.length === 46 ? "OmniLock 0x12" : "Secp256k1Blake160"}
+                    </Badge>
+                  ) : (
+                    <Badge tone="danger">Not allowlisted</Badge>
+                  )}
+                </div>
+                <div className="stat-hint">
+                  <span className="mono" title={ownerAddress}>
+                    {ownerAddress ? shortHex(ownerAddress) : "…"}
+                  </span>
+                  {ownerAddress && <CopyButton value={ownerAddress} label="owner address" />}
+                </div>
+              </div>
+              <div className="stat">
+                <span className="stat-label">Spendable CKB</span>
+                <span className="stat-value">
+                  {formatCkb(ownerPlainCkb)} <small>CKB</small>
                 </span>
-              ) : (
-                <span className="badge badge-danger">Not Allowlisted</span>
-              )}
-            </span>
-            <span className="muted">Plain CKB at owner_lock</span>
-            <span>
-              <b>{formatCkb(ownerPlainCkb)} CKB</b> ({ownerPlainCellCount} plain cell
-              {ownerPlainCellCount === 1 ? "" : "s"}) · Total wallet:{" "}
-              {formatCkb(totalWalletCkb)} CKB
-            </span>
-            <span className="muted">Chain Tip</span>
-            <span className="mono">#{tipBlock.toString()}</span>
-          </div>
-        )}
-        {ownerValidationError && (
-          <div className="alert alert-danger">{ownerValidationError}</div>
-        )}
-      </section>
-
-      {tab === "subscriber" ? (
-        <div className="grid">
-          <div className="grid-2">
-            {/* Step 1: Fetch 402 Offer & Create Vault */}
-            <section className="card">
-              <h2>1. Offer Confirmation &amp; Create Vault</h2>
-              <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-                <input
-                  value={apiUrl}
-                  onChange={(e) => setApiUrl(e.target.value)}
-                  placeholder="http://localhost:4020"
-                  aria-label="Demo API URL"
-                />
-                <button type="button" className="primary" onClick={() => void fetchOffer()}>
-                  Fetch 402 Offer
-                </button>
+                <span className="stat-hint">
+                  {ownerPlainCellCount} plain cell{ownerPlainCellCount === 1 ? "" : "s"} at
+                  owner_lock
+                </span>
               </div>
-              {apiWakeNotice && <div className="alert alert-warn">{apiWakeNotice}</div>}
-              {offerError && <div className="alert alert-danger">{offerError}</div>}
-
-              {sdkOffer && parsedOffer && (
-                <>
-                  <div className="kv" style={{ marginBottom: 12 }}>
-                    <span className="muted">Offer ID</span>
-                    <span className="mono">{sdkOffer.offerId}</span>
-                    <span className="muted">API Origin</span>
-                    <span className="mono">{parsedOffer.origin}</span>
-                    <span className="muted">Provider Lock Hash</span>
-                    <span className="mono">
-                      {shortHex(ccc.Script.from(sdkOffer.providerLock).hash())}
-                    </span>
-                    <span className="muted">Vault Script</span>
-                    <span className="mono">
-                      {shortHex(sdkOffer.vaultCodeHash)} ({String(sdkOffer.vaultHashType)})
-                    </span>
-                    <span className="muted">Asset Mode</span>
-                    <span>
-                      {sdkOffer.tokenType == null ? (
-                        <span className="badge">CKB</span>
-                      ) : (
-                        <span className="badge badge-ok">
-                          xUDT ({shortHex(ccc.Script.from(sdkOffer.tokenType).hash())})
-                        </span>
-                      )}
-                    </span>
-                    <span className="muted">Charge / Period</span>
-                    <span>
-                      <b>
-                        {sdkOffer.tokenType == null
-                          ? `${formatCkb(sdkOffer.amount)} CKB`
-                          : `${sdkOffer.amount.toString()} units`}
-                      </b>{" "}
-                      every <b>{sdkOffer.periodBlocks.toString()} blocks</b> (
-                      {estimateMinutes(sdkOffer.periodBlocks)})
-                    </span>
-                    <span className="muted">Grace Window (G)</span>
-                    <span>{graceBlocks.toString()} blocks</span>
-                    <span className="muted">Vault Reserve</span>
-                    <span>
-                      {sdkOffer.tokenType == null
-                        ? "129 CKB (reclaimed on cancel/close)"
-                        : `${xudtVaultReserveCkb.toString()} CKB (reclaimed on cancel/close)`}
-                    </span>
-                  </div>
-
-                  {isVaultCodeCustom && (
-                    <div className="alert alert-danger">
-                      WARNING: Offer vaultCodeHash ({shortHex(sdkOffer.vaultCodeHash)}) does NOT
-                      match the audited Pudge Testnet deployment (
-                      {shortHex(TESTNET_VAULT_DEPLOYMENT.codeHash)}). Verify carefully before
-                      depositing funds!
-                    </div>
-                  )}
-
-                  <label style={{ display: "block", marginBottom: 6, marginTop: 10 }} className="muted">
-                    {sdkOffer.tokenType == null
-                      ? "Vault Deposit (CKB, must be >= 129 CKB + 1 charge; Period 1 is paid separately)"
-                      : "Vault Token Deposit (base units, must be >= 1 charge; Period 1 is paid separately)"}
-                  </label>
-                  <input
-                    value={depositInput}
-                    onChange={(e) => setDepositInput(e.target.value)}
-                    placeholder={sdkOffer.tokenType == null ? "251" : "500"}
-                  />
-                  <div className="muted" style={{ marginTop: 6 }}>
-                    Payable recurring charges inside vault: <b>{payableCharges.toString()}</b>{" "}
-                    (+ 1 immediate Period-1 charge on creation)
-                  </div>
-
-                  {deadlockWarning && (
-                    <div className="alert alert-warn">{deadlockWarning}</div>
-                  )}
-
-                  <div style={{ marginTop: 12 }}>
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={
-                        !signer ||
-                        !ownerLock ||
-                        !offerValidated ||
-                        payableCharges < 1n ||
-                        syncStage === "signing"
-                      }
-                      onClick={() => void handleCreateVault()}
-                    >
-                      Create Vault &amp; Pay Period 1
-                    </button>
-                  </div>
-
-                  <SyncProgress stage={syncStage} errorText={syncError} />
-
-                  {lastTxHash && HEX_32B_RE.test(lastTxHash) && (
-                    <div className="muted" style={{ marginTop: 8 }}>
-                      Tx:{" "}
-                      <a href={EXPLORER_TX + lastTxHash} target="_blank" rel="noreferrer">
-                        {shortHex(lastTxHash)}
-                      </a>
-                    </div>
-                  )}
-                </>
-              )}
-            </section>
-
-            {/* Step 2: Unlock /premium via EvmPersonal / CkbSecp256k1 */}
-            <section className="card">
-              <h2>2. Unlock HTTP 402 Endpoint</h2>
-              <p className="muted">
-                Signs the server-reconstructed canonical challenge message with your wallet
-                (<code>EvmPersonal</code> for MetaMask or <code>CkbSecp256k1</code>) and verifies
-                your on-chain payment within <code>(effectiveTip - (N + G), effectiveTip]</code>.
-              </p>
-
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={!signer || !ownerLock}
-                  onClick={() => void handleUnlockPremium()}
-                >
-                  Unlock /premium (Sign Challenge)
-                </button>
-                {premiumResult && (
-                  <button type="button" onClick={() => void handleRecheckSessionToken()}>
-                    Re-verify via Bearer Token
+              <div className="stat">
+                <span className="stat-label">Wallet total</span>
+                <span className="stat-value">
+                  {formatCkb(totalWalletCkb)} <small>CKB</small>
+                </span>
+                <span className="stat-hint">Balance reported by your wallet</span>
+              </div>
+              <div className="stat">
+                <div className="stat-row">
+                  <span className="stat-label">Chain tip</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={refreshing}
+                    aria-busy={refreshing}
+                    onClick={() => void refreshWalletAndVaults()}
+                  >
+                    {refreshing ? <Spinner /> : <Icon name="refresh" size={14} />}
+                    Refresh
                   </button>
-                )}
+                </div>
+                <span className="stat-value mono">#{tipBlock.toString()}</span>
+                <span className="stat-hint">Latest block seen</span>
               </div>
+            </div>
+            {ownerValidationError && <Alert tone="danger">{ownerValidationError}</Alert>}
+          </section>
+        )}
 
-              {premiumError && <div className="alert alert-danger">{premiumError}</div>}
-
-              {premiumResult && (
-                <div className="alert alert-ok" style={{ color: "var(--text)" }}>
-                  <div style={{ marginBottom: 8 }}>
-                    <span className="badge badge-ok">200 OK — Premium Unlocked</span>
-                  </div>
-                  <div className="kv">
-                    <span className="muted">Payload</span>
-                    <span className="mono">{JSON.stringify(premiumResult.resource)}</span>
-                    <span className="muted">Last Payment Tx</span>
-                    {HEX_32B_RE.test(premiumResult.access.lastPaymentTxHash) ? (
-                      <a
-                        className="mono"
-                        href={EXPLORER_TX + premiumResult.access.lastPaymentTxHash}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        {shortHex(premiumResult.access.lastPaymentTxHash)}
-                      </a>
-                    ) : (
-                      <span className="mono">{shortHex(premiumResult.access.lastPaymentTxHash)}</span>
-                    )}
-                    <span className="muted">Access Valid Until</span>
-                    <span className="mono">
-                      Block #{premiumResult.access.expiresAtBlock} (
-                      {(() => {
-                        const exp = tryParseBigInt(premiumResult.access.expiresAtBlock);
-                        if (exp === null) return "unknown";
-                        const rem = exp - tipBlock;
-                        return rem > 0n ? `${rem.toString()} blocks left` : "expired";
-                      })()}
-                      )
-                    </span>
-                    <span className="muted">Session Token</span>
-                    <span className="mono">{shortHex(premiumResult.sessionToken)}</span>
+        {tab === "subscriber" ? (
+          <>
+            <div className="grid-2">
+              {/* Step 1: Fetch 402 offer & create vault */}
+              <section className="card" aria-labelledby="step1-title">
+                <div className="card-head">
+                  <span className="step-no" aria-hidden="true">
+                    1
+                  </span>
+                  <div>
+                    <h2 id="step1-title">Review offer &amp; create vault</h2>
+                    <p>Fetch the provider&apos;s 402 offer, check the terms, then fund your vault.</p>
                   </div>
                 </div>
-              )}
-            </section>
-          </div>
 
-          {/* Step 3: Active Subscriber Vaults */}
-          <section className="card">
-            <h2>3. Active Subscriber Vaults ({subscriberVaults.length})</h2>
-            {vaultActionMsg && <div className="alert">{vaultActionMsg}</div>}
-            {subscriberVaults.length === 0 ? (
-              <p className="muted">No active vaults found for your owner_lock.</p>
-            ) : (
-              <div style={{ overflowX: "auto" }}>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>OutPoint</th>
-                      <th>Asset &amp; Balance</th>
-                      <th>Remaining Charges</th>
-                      <th>Period Countdown</th>
-                      <th>Owner Actions (Top Up / Withdraw / Cancel)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                <div className="stack">
+                  <div className="field">
+                    <label className="label" htmlFor="api-url">
+                      Demo API URL
+                    </label>
+                    <div className="row">
+                      <input
+                        id="api-url"
+                        className="input"
+                        value={apiUrl}
+                        onChange={(e) => setApiUrl(e.target.value)}
+                        placeholder="http://localhost:4020"
+                        inputMode="url"
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={offerLoading}
+                        aria-busy={offerLoading}
+                        onClick={() => void fetchOffer()}
+                      >
+                        {offerLoading && <Spinner />}
+                        {offerLoading ? "Fetching…" : "Fetch 402 offer"}
+                      </button>
+                    </div>
+                  </div>
+
+                  {apiWakeNotice && !unlockBusy && (
+                    <Alert tone="info" busy>
+                      {apiWakeNotice}
+                    </Alert>
+                  )}
+                  {offerError && <Alert tone="danger">{offerError}</Alert>}
+
+                  {!sdkOffer && !offerLoading && !offerError && (
+                    <div className="empty">
+                      <strong>No offer loaded yet</strong>
+                      <p>
+                        Fetch the offer to review price, billing period and vault terms before
+                        depositing anything.
+                      </p>
+                    </div>
+                  )}
+
+                  {sdkOffer && parsedOffer && (
+                    <>
+                      <div className="panel">
+                        <div className="offer-price">
+                          <span className="amount">
+                            {sdkOffer.tokenType == null
+                              ? formatCkb(sdkOffer.amount)
+                              : sdkOffer.amount.toString()}
+                          </span>
+                          <span className="unit">{sdkOffer.tokenType == null ? "CKB" : "units"}</span>
+                          <span className="per">
+                            every {sdkOffer.periodBlocks.toString()} blocks (
+                            {estimateMinutes(sdkOffer.periodBlocks)})
+                          </span>
+                        </div>
+                        <div className="btn-row">
+                          <Badge>{sdkOffer.tokenType == null ? "CKB" : "xUDT"}</Badge>
+                          {offerValidated ? (
+                            <Badge tone="ok">Verified by SDK</Badge>
+                          ) : (
+                            <Badge tone="info">Not verified yet</Badge>
+                          )}
+                        </div>
+                        <dl className="dl">
+                          <dt>Grace window (G)</dt>
+                          <dd>{graceBlocks.toString()} blocks</dd>
+                          <dt>Vault reserve</dt>
+                          <dd>
+                            {sdkOffer.tokenType == null ? "129" : xudtVaultReserveCkb.toString()} CKB
+                            (reclaimed on cancel/close)
+                          </dd>
+                          <dt>Provider lock</dt>
+                          <dd className="mono">
+                            {shortHex(ccc.Script.from(sdkOffer.providerLock).hash())}
+                          </dd>
+                          {sdkOffer.tokenType != null && (
+                            <>
+                              <dt>Token type</dt>
+                              <dd className="mono">
+                                {shortHex(ccc.Script.from(sdkOffer.tokenType).hash())}
+                              </dd>
+                            </>
+                          )}
+                        </dl>
+                        <details className="disclosure">
+                          <summary>Technical details</summary>
+                          <dl className="dl">
+                            <dt>Offer ID</dt>
+                            <dd className="mono">{sdkOffer.offerId}</dd>
+                            <dt>API origin</dt>
+                            <dd className="mono">{parsedOffer.origin}</dd>
+                            <dt>Vault script</dt>
+                            <dd className="mono">
+                              {shortHex(sdkOffer.vaultCodeHash)} ({String(sdkOffer.vaultHashType)})
+                            </dd>
+                          </dl>
+                        </details>
+                      </div>
+
+                      {isVaultCodeCustom && (
+                        <Alert tone="danger">
+                          <strong>Unverified vault code.</strong> Offer vaultCodeHash (
+                          {shortHex(sdkOffer.vaultCodeHash)}) does NOT match the audited Pudge
+                          Testnet deployment ({shortHex(TESTNET_VAULT_DEPLOYMENT.codeHash)}). Verify
+                          carefully before depositing funds!
+                        </Alert>
+                      )}
+
+                      <div className="field">
+                        <label className="label" htmlFor="deposit">
+                          {sdkOffer.tokenType == null ? "Vault deposit" : "Vault token deposit"}
+                        </label>
+                        <div className="input-group">
+                          <input
+                            id="deposit"
+                            className="input"
+                            inputMode={sdkOffer.tokenType == null ? "decimal" : "numeric"}
+                            value={depositInput}
+                            onChange={(e) => setDepositInput(e.target.value)}
+                            placeholder={sdkOffer.tokenType == null ? "251" : "500"}
+                            aria-describedby="deposit-hint"
+                          />
+                          <span className="input-suffix">
+                            {sdkOffer.tokenType == null ? "CKB" : "units"}
+                          </span>
+                        </div>
+                        <span id="deposit-hint" className="hint">
+                          {sdkOffer.tokenType == null
+                            ? "Must be at least 129 CKB reserve + 1 charge. Period 1 is paid separately."
+                            : "Base units; must cover at least 1 charge. Period 1 is paid separately."}
+                        </span>
+                      </div>
+
+                      <div className="callout-inline">
+                        <strong>{payableCharges.toString()}</strong>
+                        <span>
+                          recurring charge{payableCharges === 1n ? "" : "s"} covered inside the
+                          vault, plus 1 immediate Period-1 charge on creation.
+                        </span>
+                      </div>
+
+                      {deadlockWarning && <Alert tone="warn">{deadlockWarning}</Alert>}
+
+                      <div className="field">
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-block"
+                          disabled={Boolean(createBlockedReason) || createInFlight}
+                          aria-busy={createInFlight}
+                          aria-describedby={createBlockedReason ? "create-hint" : undefined}
+                          onClick={() => void handleCreateVault()}
+                        >
+                          {createInFlight && <Spinner />}
+                          {createInFlight ? "Creating vault…" : "Create vault & pay period 1"}
+                        </button>
+                        {createBlockedReason && !createInFlight && (
+                          <span id="create-hint" className="hint">
+                            {createBlockedReason}
+                          </span>
+                        )}
+                      </div>
+
+                      <SyncProgress stage={syncStage} errorText={syncError} />
+
+                      {lastTxHash && (
+                        <div className="stat-hint">
+                          Transaction <TxLink hash={lastTxHash} />
+                          <CopyButton value={lastTxHash} label="transaction hash" />
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </section>
+
+              {/* Step 2: Unlock /premium via EvmPersonal / CkbSecp256k1 */}
+              <section className="card" aria-labelledby="step2-title">
+                <div className="card-head">
+                  <span className="step-no" aria-hidden="true">
+                    2
+                  </span>
+                  <div>
+                    <h2 id="step2-title">Unlock HTTP 402 endpoint</h2>
+                    <p>Prove your subscription by signing a one-time challenge.</p>
+                  </div>
+                </div>
+
+                <div className="stack">
+                  <p className="small muted">
+                    Signs the server-reconstructed canonical challenge message with your wallet (
+                    <code>EvmPersonal</code> for MetaMask or <code>CkbSecp256k1</code>) and verifies
+                    your on-chain payment within <code>(effectiveTip - (N + G), effectiveTip]</code>.
+                  </p>
+
+                  <div className="field">
+                    <div className="btn-row">
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={!signer || !ownerLock || unlockBusy}
+                        aria-busy={unlockBusy}
+                        onClick={() => void handleUnlockPremium()}
+                      >
+                        {unlockBusy ? <Spinner /> : <Icon name="key" />}
+                        {unlockBusy ? "Waiting…" : "Sign challenge & unlock"}
+                      </button>
+                      {premiumResult && (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={unlockBusy}
+                          onClick={() => void handleRecheckSessionToken()}
+                        >
+                          Re-verify with bearer token
+                        </button>
+                      )}
+                    </div>
+                    {!signer && (
+                      <span className="hint">Connect your wallet to sign the challenge.</span>
+                    )}
+                  </div>
+
+                  {apiWakeNotice && unlockBusy && (
+                    <Alert tone="info" busy>
+                      {apiWakeNotice}
+                    </Alert>
+                  )}
+                  {premiumError && <Alert tone="danger">{premiumError}</Alert>}
+
+                  {premiumResult && (
+                    <div className="panel">
+                      <div>
+                        <Badge tone="ok">
+                          <Icon name="success" size={13} />
+                          200 OK · Premium unlocked
+                        </Badge>
+                      </div>
+                      <dl className="dl">
+                        <dt>Payload</dt>
+                        <dd className="mono">{JSON.stringify(premiumResult.resource)}</dd>
+                        <dt>Last payment tx</dt>
+                        <dd>
+                          <TxLink hash={premiumResult.access.lastPaymentTxHash} />
+                        </dd>
+                        <dt>Access valid until</dt>
+                        <dd className="mono">
+                          Block #{premiumResult.access.expiresAtBlock} (
+                          {premiumBlocksLeft === null
+                            ? "unknown"
+                            : premiumBlocksLeft > 0n
+                              ? `${premiumBlocksLeft.toString()} blocks left`
+                              : "expired"}
+                          )
+                        </dd>
+                        <dt>Session token</dt>
+                        <dd>
+                          <span className="inline">
+                            <span className="mono">{shortHex(premiumResult.sessionToken)}</span>
+                            <CopyButton value={premiumResult.sessionToken} label="session token" />
+                          </span>
+                        </dd>
+                      </dl>
+                    </div>
+                  )}
+                </div>
+              </section>
+            </div>
+
+            {/* Step 3: Active subscriber vaults */}
+            <section className="card" aria-labelledby="vaults-title">
+              <div className="card-head">
+                <span className="step-no" aria-hidden="true">
+                  3
+                </span>
+                <div>
+                  <h2 id="vaults-title">Your vaults ({subscriberVaults.length})</h2>
+                  <p>Top up, withdraw from or cancel the vaults owned by your wallet.</p>
+                </div>
+              </div>
+
+              <div className="stack">
+                {actionBusy && (
+                  <Alert tone="info" busy>
+                    Waiting for wallet signature and on-chain confirmation…
+                  </Alert>
+                )}
+                {vaultActionMsg && <Alert tone={actionMsgTone}>{vaultActionMsg}</Alert>}
+
+                {subscriberVaults.length === 0 ? (
+                  <div className="empty">
+                    <strong>{signer ? "No active vaults yet" : "Wallet not connected"}</strong>
+                    <p>
+                      {signer
+                        ? "No active vaults found for your owner_lock. Create one in step 1 and it will appear here."
+                        : "Connect your wallet to see the vaults you own."}
+                    </p>
+                    {!signer && (
+                      <button type="button" className="btn btn-primary" onClick={open}>
+                        <Icon name="wallet" size={18} />
+                        Connect wallet
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="vaults">
                     {subscriberVaults.map((v) => {
                       const key = `${v.cell.outPoint.txHash}:${v.cell.outPoint.index.toString()}`;
                       const isCkb = v.cell.cellOutput.type == null;
@@ -1152,12 +1411,12 @@ function DashboardInner() {
                         nextChargeBlock !== null && nextChargeBlock > tipBlock
                           ? nextChargeBlock - tipBlock
                           : 0n;
+                      const elapsedPct =
+                        period !== null && period > 0n
+                          ? Number(((period - (blocksLeft < period ? blocksLeft : period)) * 100n) / period)
+                          : 0;
 
-                      const bal = isCkb
-                        ? v.cell.cellOutput.capacity
-                        : ccc.bytesFrom(v.cell.outputData).length >= 16
-                          ? ccc.numFromBytes(ccc.bytesFrom(v.cell.outputData).slice(0, 16))
-                          : 0n;
+                      const bal = vaultBalance(v);
                       const charges = computePayableCharges({
                         mode: isCkb ? "ckb" : "xudt",
                         depositAmount: bal,
@@ -1170,224 +1429,334 @@ function DashboardInner() {
                       const refBp = parsedBp ?? v.blockNumber;
                       const gapBlocks =
                         tipBlock > refBp + graceBlocks ? tipBlock - refBp - graceBlocks : 0n;
+                      const confirming = cancelConfirmKey === key;
 
                       return (
-                        <tr key={key}>
-                          <td className="mono">
-                            <a
-                              href={EXPLORER_TX + v.cell.outPoint.txHash}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              {shortHex(v.cell.outPoint.txHash)}:{v.cell.outPoint.index.toString()}
-                            </a>
-                            <div className="muted">Base block #{v.blockNumber.toString()}</div>
-                          </td>
-                          <td>
-                            <b>
-                              {isCkb ? `${formatCkb(bal)} CKB` : `${bal.toString()} xUDT`}
-                            </b>
-                            <div className="muted">
-                              Charge:{" "}
-                              {isCkb
-                                ? `${formatCkb(v.config.amount)} CKB`
-                                : `${v.config.amount.toString()} units`}
-                            </div>
-                          </td>
-                          <td>
-                            <b>{charges.toString()}</b>
-                            {charges <= 1n && (
-                              <div className="badge badge-warn" style={{ marginTop: 4 }}>
-                                Low balance — top up right after next charge
+                        <article key={key} className="vault">
+                          <div className="vault-head">
+                            <div>
+                              <div className="stat-label">
+                                {isCkb ? "CKB vault" : "xUDT vault"} · charge{" "}
+                                {formatAmount(v.config.amount, isCkb)}
                               </div>
-                            )}
-                          </td>
-                          <td className="mono">
-                            {period === null ? (
-                              <span className="badge badge-danger">Malformed periodSince</span>
-                            ) : blocksLeft === 0n ? (
-                              <span className="badge badge-warn">Due now</span>
-                            ) : (
-                              <span>{blocksLeft.toString()} blocks</span>
-                            )}
-                            <div className="muted">
-                              Period: {period !== null ? `${period.toString()} blk` : "invalid"}
+                              <div className="vault-balance">{formatAmount(bal, isCkb)}</div>
                             </div>
-                          </td>
-                          <td>
-                            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                              <input
-                                style={{ width: 92 }}
-                                value={modifyInputs[key] ?? (isCkb ? "61" : "100")}
-                                onChange={(e) =>
-                                  setModifyInputs((prev) => ({
-                                    ...prev,
-                                    [key]: e.target.value,
-                                  }))
-                                }
-                                aria-label="Modify amount"
-                              />
+                            {period === null ? (
+                              <Badge tone="danger">Malformed periodSince</Badge>
+                            ) : blocksLeft === 0n ? (
+                              <Badge tone="warn">Due now</Badge>
+                            ) : charges <= 1n ? (
+                              <Badge tone="warn">Low balance</Badge>
+                            ) : (
+                              <Badge tone="ok">Active</Badge>
+                            )}
+                          </div>
+
+                          <div className="vault-metrics">
+                            <div className="metric">
+                              <span className="stat-label">Remaining charges</span>
+                              <strong>{charges.toString()}</strong>
+                            </div>
+                            <div className="metric">
+                              <span className="stat-label">Next charge</span>
+                              {period === null ? (
+                                <strong>Invalid period</strong>
+                              ) : (
+                                <>
+                                  <strong>
+                                    {blocksLeft === 0n ? "Due now" : `${blocksLeft.toString()} blocks`}
+                                  </strong>
+                                  <span className="small muted">
+                                    of {period.toString()}-block period
+                                    {blocksLeft > 0n && ` · ${estimateMinutes(blocksLeft)}`}
+                                  </span>
+                                  <div
+                                    className={blocksLeft === 0n ? "bar due" : "bar"}
+                                    role="progressbar"
+                                    aria-label="Billing period elapsed"
+                                    aria-valuemin={0}
+                                    aria-valuemax={100}
+                                    aria-valuenow={elapsedPct}
+                                  >
+                                    <span style={{ width: `${elapsedPct}%` }} />
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                            <div className="metric">
+                              <span className="stat-label">Vault cell</span>
+                              <TxLink hash={v.cell.outPoint.txHash} suffix={`:${v.cell.outPoint.index.toString()}`} />
+                              <span className="small muted">Base block #{v.blockNumber.toString()}</span>
+                            </div>
+                          </div>
+
+                          {charges <= 1n && (
+                            <Alert tone="warn">
+                              Low balance — top up right after the next charge.
+                            </Alert>
+                          )}
+
+                          <div className="vault-actions">
+                            <div className="field">
+                              <label className="label" htmlFor={`amt-${key}`}>
+                                Amount to top up / withdraw
+                              </label>
+                              <div className="input-group">
+                                <input
+                                  id={`amt-${key}`}
+                                  className="input"
+                                  inputMode={isCkb ? "decimal" : "numeric"}
+                                  value={modifyInputs[key] ?? (isCkb ? "61" : "100")}
+                                  onChange={(e) =>
+                                    setModifyInputs((prev) => ({
+                                      ...prev,
+                                      [key]: e.target.value,
+                                    }))
+                                  }
+                                />
+                                <span className="input-suffix">{isCkb ? "CKB" : "units"}</span>
+                              </div>
+                            </div>
+                            <div className="btn-row">
                               <button
                                 type="button"
+                                className="btn"
                                 disabled={actionBusy}
                                 onClick={() => void handleTopUp(v)}
                               >
-                                Top Up
+                                <Icon name="plus" />
+                                Top up
                               </button>
                               <button
                                 type="button"
+                                className="btn"
                                 disabled={actionBusy}
                                 onClick={() => void handleWithdraw(v)}
                               >
+                                <Icon name="withdraw" />
                                 Withdraw
                               </button>
-                              <button
-                                type="button"
-                                className="danger"
-                                disabled={actionBusy}
-                                onClick={() => void handleCancel(v)}
-                              >
-                                Cancel
-                              </button>
+                              {confirming ? (
+                                <>
+                                  <span className="small">Cancel this vault and reclaim its funds?</span>
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger-solid"
+                                    disabled={actionBusy}
+                                    onClick={() => {
+                                      setCancelConfirmKey(null);
+                                      void handleCancel(v);
+                                    }}
+                                  >
+                                    Yes, cancel vault
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost"
+                                    onClick={() => setCancelConfirmKey(null)}
+                                  >
+                                    Keep vault
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-danger"
+                                  disabled={actionBusy}
+                                  onClick={() => setCancelConfirmKey(key)}
+                                >
+                                  Cancel vault
+                                </button>
+                              )}
                             </div>
-                            {gapBlocks > 0n && (
-                              <div className="muted" style={{ color: "var(--warn)", marginTop: 4 }}>
-                                Timing note: modifying now resets since and interrupts 402 access
-                                for {gapBlocks.toString()} blocks (Bt - Bp &gt; G).
+                          </div>
+
+                          {gapBlocks > 0n && (
+                            <Alert tone="warn">
+                              Timing note: modifying now resets since and interrupts 402 access for{" "}
+                              {gapBlocks.toString()} blocks (Bt - Bp &gt; G).
+                            </Alert>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+          </>
+        ) : (
+          /* Provider tab */
+          <>
+            <section className="card" aria-labelledby="provider-scan-title">
+              <div className="card-head">
+                <div>
+                  <h2 id="provider-scan-title">Scan provider vaults</h2>
+                  <p>Find every active vault locked to a provider.</p>
+                </div>
+              </div>
+              <div className="stack">
+                <div className="field">
+                  <label className="label" htmlFor="provider-addr">
+                    Provider CKB address <span className="muted">(optional)</span>
+                  </label>
+                  <div className="row">
+                    <input
+                      id="provider-addr"
+                      className="input"
+                      value={providerFilterAddr}
+                      onChange={(e) => setProviderFilterAddr(e.target.value)}
+                      placeholder="ckt1…"
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-describedby="provider-addr-hint"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={!signer || scanning}
+                      aria-busy={scanning}
+                      onClick={() => void refreshProviderVaults()}
+                    >
+                      {scanning && <Spinner />}
+                      {scanning ? "Scanning…" : "Scan vaults"}
+                    </button>
+                  </div>
+                  <span id="provider-addr-hint" className="hint">
+                    Defaults to the fetched offer&apos;s provider, or your connected wallet.
+                  </span>
+                </div>
+                {vaultActionMsg && <Alert tone={actionMsgTone}>{vaultActionMsg}</Alert>}
+              </div>
+            </section>
+
+            <div className="stats">
+              <div className="stat">
+                <span className="stat-label">Locked CKB</span>
+                <span className="stat-value">
+                  {formatCkb(providerSummary.totalCkbLocked)} <small>CKB</small>
+                </span>
+                <span className="stat-hint">
+                  {formatCkb(providerSummary.ckbRecurringPerPeriod)} CKB / period recurring
+                </span>
+              </div>
+              <div className="stat">
+                <span className="stat-label">Locked xUDT</span>
+                <span className="stat-value">
+                  {providerSummary.totalXudtLocked.toString()} <small>units</small>
+                </span>
+                <span className="stat-hint">
+                  {providerSummary.xudtRecurringPerPeriod.toString()} units / period recurring
+                </span>
+              </div>
+              <div className="stat">
+                <span className="stat-label">Due for collection</span>
+                <span className="stat-value">{providerSummary.dueCount}</span>
+                <span className="stat-hint">Period elapsed, ready to charge</span>
+              </div>
+              <div className="stat">
+                <span className="stat-label">Depleted</span>
+                <span className="stat-value">{providerSummary.depletedCount}</span>
+                <span className="stat-hint">Closeable once due</span>
+              </div>
+            </div>
+
+            <section className="card" aria-labelledby="provider-vaults-title">
+              <div className="card-head">
+                <div>
+                  <h2 id="provider-vaults-title">Active vaults ({providerVaults.length})</h2>
+                  <p>Subscribers currently funding your offer.</p>
+                </div>
+              </div>
+
+              {providerVaults.length === 0 ? (
+                <div className="empty">
+                  <strong>{signer ? "No vaults found" : "Wallet not connected"}</strong>
+                  <p>
+                    {signer
+                      ? "No active vaults found for this provider lock prefix. Run a scan after subscribers create vaults."
+                      : "Connect a wallet to scan for the vaults paying you."}
+                  </p>
+                  {!signer && (
+                    <button type="button" className="btn btn-primary" onClick={open}>
+                      <Icon name="wallet" size={18} />
+                      Connect wallet
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">Vault</th>
+                        <th scope="col">Owner lock</th>
+                        <th scope="col">Balance &amp; charge</th>
+                        <th scope="col">Base block / period</th>
+                        <th scope="col">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {providerVaults.map((v) => {
+                        const key = `${v.cell.outPoint.txHash}:${v.cell.outPoint.index.toString()}`;
+                        const isCkb = v.cell.cellOutput.type == null;
+                        const period = tryDecodePeriod(v.config.periodSince);
+                        const isDue = period !== null && tipBlock >= v.blockNumber + period - 3n;
+                        const bal = vaultBalance(v);
+                        const isDepleted = isCkb
+                          ? bal < VAULT_CKB_RESERVE_SHANNONS + v.config.amount
+                          : bal < v.config.amount;
+
+                        return (
+                          <tr key={key}>
+                            <td data-label="Vault">
+                              <TxLink hash={v.cell.outPoint.txHash} suffix={`:${v.cell.outPoint.index.toString()}`} />
+                            </td>
+                            <td data-label="Owner lock" className="mono">
+                              {shortHex(v.config.ownerLockHash)}
+                            </td>
+                            <td data-label="Balance">
+                              <div>
+                                <b className="num">{formatAmount(bal, isCkb)}</b>
+                                <div className="muted small">
+                                  Charge: {formatAmount(v.config.amount, isCkb)}
+                                </div>
                               </div>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-        </div>
-      ) : (
-        /* Provider Tab */
-        <div className="grid">
-          <section className="card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-              <h2>Provider Active Vaults ({providerVaults.length})</h2>
-              <button type="button" className="primary" onClick={() => void refreshProviderVaults()}>
-                Scan Provider Vaults
-              </button>
-            </div>
-            <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
-              <input
-                value={providerFilterAddr}
-                onChange={(e) => setProviderFilterAddr(e.target.value)}
-                placeholder="Optional Provider CKB address (defaults to fetched offer or connected wallet)"
-              />
-            </div>
+                            </td>
+                            <td data-label="Base block" className="mono">
+                              #{v.blockNumber.toString()} (
+                              {period !== null ? `+${period.toString()}` : "invalid"})
+                            </td>
+                            <td data-label="Status">
+                              {period === null ? (
+                                <Badge tone="danger">Malformed periodSince</Badge>
+                              ) : isDepleted ? (
+                                <Badge tone="danger">
+                                  {isDue ? "Depleted — ready to close" : "Depleted (waiting grace)"}
+                                </Badge>
+                              ) : isDue ? (
+                                <Badge tone="warn">Due for collection</Badge>
+                              ) : (
+                                <Badge tone="ok">Active</Badge>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </>
+        )}
+      </main>
 
-            <div className="grid-2" style={{ marginBottom: 16 }}>
-              <div className="alert">
-                <div className="muted">CKB Mode Aggregate</div>
-                <div>
-                  Locked: <b>{formatCkb(providerSummary.totalCkbLocked)} CKB</b>
-                </div>
-                <div>
-                  Active Recurring Revenue:{" "}
-                  <b>{formatCkb(providerSummary.ckbRecurringPerPeriod)} CKB / period</b>
-                </div>
-              </div>
-              <div className="alert">
-                <div className="muted">xUDT Mode &amp; Collection Queue</div>
-                <div>
-                  Locked xUDT: <b>{providerSummary.totalXudtLocked.toString()} units</b> (
-                  {providerSummary.xudtRecurringPerPeriod.toString()} / period)
-                </div>
-                <div>
-                  Due Now: <b>{providerSummary.dueCount}</b> · Depleted (Closeable):{" "}
-                  <b>{providerSummary.depletedCount}</b>
-                </div>
-              </div>
-            </div>
-
-            {providerVaults.length === 0 ? (
-              <p className="muted">No active vaults found for this provider lock prefix.</p>
-            ) : (
-              <div style={{ overflowX: "auto" }}>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>OutPoint</th>
-                      <th>Owner Lock Hash</th>
-                      <th>Asset &amp; Balance</th>
-                      <th>Base Block / Period</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {providerVaults.map((v) => {
-                      const key = `${v.cell.outPoint.txHash}:${v.cell.outPoint.index.toString()}`;
-                      const isCkb = v.cell.cellOutput.type == null;
-                      const period = tryDecodePeriod(v.config.periodSince);
-                      const isDue = period !== null && tipBlock >= v.blockNumber + period - 3n;
-                      const bal = isCkb
-                        ? v.cell.cellOutput.capacity
-                        : ccc.bytesFrom(v.cell.outputData).length >= 16
-                          ? ccc.numFromBytes(ccc.bytesFrom(v.cell.outputData).slice(0, 16))
-                          : 0n;
-                      const isDepleted = isCkb
-                        ? bal < VAULT_CKB_RESERVE_SHANNONS + v.config.amount
-                        : bal < v.config.amount;
-
-                      return (
-                        <tr key={key}>
-                          <td className="mono">
-                            <a
-                              href={EXPLORER_TX + v.cell.outPoint.txHash}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              {shortHex(v.cell.outPoint.txHash)}:{v.cell.outPoint.index.toString()}
-                            </a>
-                          </td>
-                          <td className="mono">{shortHex(v.config.ownerLockHash)}</td>
-                          <td>
-                            <b>
-                              {isCkb ? `${formatCkb(bal)} CKB` : `${bal.toString()} xUDT`}
-                            </b>
-                            <div className="muted">
-                              Charge:{" "}
-                              {isCkb
-                                ? `${formatCkb(v.config.amount)} CKB`
-                                : `${v.config.amount.toString()} units`}
-                            </div>
-                          </td>
-                          <td className="mono">
-                            #{v.blockNumber.toString()} (
-                            {period !== null ? `+${period.toString()}` : "invalid"})
-                          </td>
-                          <td>
-                            {period === null ? (
-                              <span className="badge badge-danger">Malformed periodSince</span>
-                            ) : isDepleted ? (
-                              <span className="badge badge-danger">
-                                {isDue ? "Depleted — Ready to Close" : "Depleted (Waiting Grace)"}
-                              </span>
-                            ) : isDue ? (
-                              <span className="badge badge-warn">Due for Collection</span>
-                            ) : (
-                              <span className="badge badge-ok">Active</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-        </div>
-      )}
-    </div>
+      <footer className="footer">
+        CKB Autopay Vault · Non-custodial L1 recurring payments (CKB &amp; xUDT) with an HTTP 402
+        access gateway · Pudge Testnet
+      </footer>
+    </>
   );
 }
 
