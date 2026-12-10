@@ -1,6 +1,10 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { shortHex } from "../lib/format";
+
+const EXPLORER_TX = "https://pudge.explorer.nervos.org/transaction/";
+const HEX_32B_RE = /^0x[0-9a-fA-F]{64}$/;
 
 // 24×24 stroke icons (Lucide-style paths) inlined to avoid adding an icon dependency.
 const ICONS = {
@@ -167,4 +171,22 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
       </span>
     </button>
   );
+}
+
+// The hash may come from an untrusted API response, so only well-formed tx hashes become links.
+export function TxLink({ hash, suffix = "" }: { hash: string; suffix?: string }) {
+  if (!HEX_32B_RE.test(hash)) return <span className="mono">{shortHex(hash)}</span>;
+  return (
+    <a className="mono" href={EXPLORER_TX + hash} target="_blank" rel="noreferrer">
+      {shortHex(hash)}
+      {suffix} <Icon name="external" size={12} />
+      <span className="sr-only"> (opens in explorer)</span>
+    </a>
+  );
+}
+
+/** Handlers write plain strings and every failure message contains "failed". */
+export function ActionMessage({ message }: { message: string }) {
+  if (!message) return null;
+  return <Alert tone={/failed/i.test(message) ? "danger" : "info"}>{message}</Alert>;
 }
