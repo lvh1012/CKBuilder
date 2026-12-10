@@ -1,6 +1,5 @@
 import { ccc } from "@ckb-ccc/connector-react";
 import {
-  SHANNONS_PER_CKB,
   VAULT_CKB_RESERVE_SHANNONS,
   decodePeriodSince,
   type VaultCellInfo,
@@ -9,12 +8,6 @@ import {
 // The mempool accepts a time-locked charge from tip = base + N - 3 (expected commit block is
 // tip + 1 + ProposalWindow(2, 10).closest()), so a keeper may collect that many blocks early.
 const COLLECTION_LEAD_BLOCKS = 3n;
-
-export function formatCkb(shannons: bigint): string {
-  const whole = shannons / SHANNONS_PER_CKB;
-  const frac = (shannons % SHANNONS_PER_CKB).toString().padStart(8, "0").replace(/0+$/, "");
-  return frac ? `${whole.toString()}.${frac}` : whole.toString();
-}
 
 export function estimateMinutes(blocks: bigint): string {
   const mins = (Number(blocks) * 8) / 60;
@@ -26,7 +19,7 @@ export function shortHex(h: string): string {
 }
 
 export function formatAmount(n: bigint, isCkb: boolean): string {
-  return isCkb ? `${formatCkb(n)} CKB` : `${n.toString()} units`;
+  return isCkb ? `${ccc.fixedPointToString(n)} CKB` : `${n.toString()} units`;
 }
 
 export function vaultBalance(v: VaultCellInfo): bigint {

@@ -136,6 +136,31 @@ export function parseOfferChallengeResponse(
   };
 }
 
+const PREMIUM_ACCESS_FIELDS = [
+  "ownerLockHash",
+  "lastPaymentTxHash",
+  "lastPaymentBlock",
+  "expiresAtBlock",
+] as const;
+
+/** The API URL is user-supplied, so a 200 body is checked before render code reads `access.*` from it. */
+export function parsePremiumAccessResponse(body: unknown): PremiumAccessResponse {
+  const b = body as Partial<PremiumAccessResponse> | null;
+  const access = b?.access as Record<string, unknown> | null | undefined;
+  if (
+    typeof b?.status !== "string" ||
+    typeof b.sessionToken !== "string" ||
+    typeof b.resource !== "object" ||
+    b.resource === null ||
+    typeof access !== "object" ||
+    access === null ||
+    PREMIUM_ACCESS_FIELDS.some((k) => typeof access[k] !== "string")
+  ) {
+    throw new Error("Malformed premium access response from Demo API");
+  }
+  return b as PremiumAccessResponse;
+}
+
 /**
  * Cold-start resilient fetch for Render Free Web Services (~30–50s wake-up after 15m idle).
  * Surfaces a friendly wake notice if the request takes > 3.5s and retries once on transient 502/503/504 or network error.

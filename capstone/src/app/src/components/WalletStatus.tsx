@@ -1,5 +1,5 @@
-import type { ccc } from "@ckb-ccc/connector-react";
-import { formatCkb, shortHex } from "../lib/format";
+import { ccc } from "@ckb-ccc/connector-react";
+import { shortHex } from "../lib/format";
 import { Alert, Badge, CopyButton, Icon, Spinner } from "./ui";
 
 interface WalletStatusProps {
@@ -72,7 +72,7 @@ export function WalletStatus({
         <div className="stat">
           <span className="stat-label">Spendable CKB</span>
           <span className="stat-value">
-            {formatCkb(ownerPlainCkb)} <small>CKB</small>
+            {ccc.fixedPointToString(ownerPlainCkb)} <small>CKB</small>
           </span>
           <span className="stat-hint">
             {ownerPlainCellCount} plain cell{ownerPlainCellCount === 1 ? "" : "s"} at
@@ -82,7 +82,7 @@ export function WalletStatus({
         <div className="stat">
           <span className="stat-label">Wallet total</span>
           <span className="stat-value">
-            {formatCkb(totalWalletCkb)} <small>CKB</small>
+            {ccc.fixedPointToString(totalWalletCkb)} <small>CKB</small>
           </span>
           <span className="stat-hint">Balance reported by your wallet</span>
         </div>

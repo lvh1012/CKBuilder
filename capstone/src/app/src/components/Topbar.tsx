@@ -1,18 +1,26 @@
+import { useEffect } from "react";
 import { Icon } from "./ui";
 
 export type Tab = "subscriber" | "provider";
 
+// `storage` only fires in the *other* tabs, so this mirrors a change made elsewhere. key === null means storage.clear().
+function syncTheme(e: StorageEvent) {
+  if (e.key !== null && e.key !== "theme") return;
+  if (e.newValue === "light" || e.newValue === "dark") document.documentElement.dataset.theme = e.newValue;
+  else delete document.documentElement.dataset.theme;
+}
+
 // Switches to the opposite of the scheme currently rendered. A choice equal to the system preference is
 // stored as "no override" so the page keeps following the OS (e.g. automatic day/night switching).
 function toggleTheme() {
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
-  if (!meta) return;
+  const root = document.documentElement;
   const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  const current = meta.content === "light" || meta.content === "dark" ? meta.content : system;
+  const current = root.dataset.theme ?? system;
   const next = current === "dark" ? "light" : "dark";
   const override = next === system ? null : next;
 
-  meta.content = override ?? "light dark";
+  if (override) root.dataset.theme = override;
+  else delete root.dataset.theme;
   try {
     if (override) localStorage.setItem("theme", override);
     else localStorage.removeItem("theme");
@@ -31,6 +39,11 @@ interface TopbarProps {
 }
 
 export function Topbar({ tab, onTabChange, connected, walletName, onConnect, onDisconnect }: TopbarProps) {
+  useEffect(() => {
+    addEventListener("storage", syncTheme);
+    return () => removeEventListener("storage", syncTheme);
+  }, []);
+
   return (
     <header className="topbar">
       <div className="topbar-inner">
@@ -65,12 +78,12 @@ export function Topbar({ tab, onTabChange, connected, walletName, onConnect, onD
           <button
             type="button"
             className="btn btn-ghost btn-icon theme-toggle"
-            aria-label="Toggle light / dark theme"
-            title="Toggle light / dark theme"
             onClick={toggleTheme}
           >
             <Icon name="sun" size={18} className="i-sun" />
+            <span className="i-sun sr-only">Switch to light theme</span>
             <Icon name="moon" size={18} className="i-moon" />
+            <span className="i-moon sr-only">Switch to dark theme</span>
           </button>
           {connected ? (
             <>

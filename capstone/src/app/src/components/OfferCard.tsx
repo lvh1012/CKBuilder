@@ -1,6 +1,6 @@
 import { ccc } from "@ckb-ccc/connector-react";
 import { TESTNET_VAULT_DEPLOYMENT, VAULT_CKB_RESERVE_SHANNONS } from "@autopay/sdk";
-import { estimateMinutes, formatCkb, shortHex } from "../lib/format";
+import { estimateMinutes, shortHex } from "../lib/format";
 import type { ParsedOfferState } from "../lib/offer";
 import { Alert, Badge, CopyButton, Icon, Spinner, TxLink } from "./ui";
 
@@ -173,7 +173,7 @@ export function OfferCard({
               <div className="offer-price">
                 <span className="amount">
                   {sdkOffer.tokenType == null
-                    ? formatCkb(sdkOffer.amount)
+                    ? ccc.fixedPointToString(sdkOffer.amount)
                     : sdkOffer.amount.toString()}
                 </span>
                 <span className="unit">{sdkOffer.tokenType == null ? "CKB" : "units"}</span>
@@ -196,7 +196,7 @@ export function OfferCard({
                 <dt>Vault reserve</dt>
                 <dd>
                   {sdkOffer.tokenType == null
-                    ? formatCkb(VAULT_CKB_RESERVE_SHANNONS)
+                    ? ccc.fixedPointToString(VAULT_CKB_RESERVE_SHANNONS)
                     : xudtVaultReserveCkb.toString()}{" "}
                   CKB (reclaimed on cancel/close)
                 </dd>
@@ -257,7 +257,7 @@ export function OfferCard({
               </div>
               <span id="deposit-hint" className="hint">
                 {sdkOffer.tokenType == null
-                  ? `Must be at least ${formatCkb(VAULT_CKB_RESERVE_SHANNONS)} CKB reserve + 1 charge. Period 1 is paid separately.`
+                  ? `Must be at least ${ccc.fixedPointToString(VAULT_CKB_RESERVE_SHANNONS)} CKB reserve + 1 charge. Period 1 is paid separately.`
                   : "Base units; must cover at least 1 charge. Period 1 is paid separately."}
               </span>
             </div>

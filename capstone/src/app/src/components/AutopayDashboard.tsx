@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ccc } from "@ckb-ccc/connector-react";
 import {
   SHANNONS_PER_CKB,
@@ -28,6 +28,7 @@ import {
   fetchApiWithColdStart,
   parseHttpUrl,
   parseOfferChallengeResponse,
+  parsePremiumAccessResponse,
   type OfferChallengeResponse,
   type ParsedOfferState,
   type PremiumAccessResponse,
@@ -166,8 +167,30 @@ function DashboardInner() {
       });
   }, [signer, parsedOffer, offerValidated]);
 
+  // Primitives, so fetching an offer with the same vault code does not re-run the wallet scan.
+  const vaultCodeHash = (sdkOffer?.vaultCodeHash ?? TESTNET_VAULT_DEPLOYMENT.codeHash) as Hex;
+  const vaultHashType = sdkOffer?.vaultHashType ?? TESTNET_VAULT_DEPLOYMENT.hashType;
+  // Refreshes overlap (offer change, manual refresh, after each tx); only the latest one may write state.
+  const refreshSeq = useRef(0);
+
   const refreshWalletAndVaults = useCallback(async () => {
-    if (!signer) return;
+    const seq = ++refreshSeq.current;
+    const isStale = () => seq !== refreshSeq.current;
+    if (!signer) {
+      // Wallet-bound state must not outlive the wallet, or the old account's vaults stay on screen with live-looking buttons.
+      setRefreshing(false);
+      setPremiumResult(null);
+      setPremiumError("");
+      setOwnerLock(null);
+      setOwnerAddress("");
+      setOwnerValidationError("");
+      setOwnerPlainCkb(0n);
+      setOwnerPlainCellCount(0);
+      setTotalWalletCkb(0n);
+      setSubscriberVaults([]);
+      setProviderVaults([]);
+      return;
+    }
     setOwnerValidationError("");
     setRefreshing(true);
 
@@ -177,6 +200,7 @@ function DashboardInner() {
         signer.getBalance(),
         signer.client.getTip(),
       ]);
+      if (isStale()) return;
       setOwnerAddress(recAddr);
       setTotalWalletCkb(totalBal);
       setTipBlock(currentTip);
@@ -184,20 +208,22 @@ function DashboardInner() {
       let validatedLock: ccc.Script;
       try {
         validatedLock = await resolveOwnerLockForSigner(signer);
-        setOwnerLock(validatedLock);
       } catch (err) {
+        if (isStale()) return;
         setOwnerLock(null);
+        setOwnerPlainCkb(0n);
+        setOwnerPlainCellCount(0);
+        setSubscriberVaults([]);
         setOwnerValidationError(err instanceof Error ? err.message : String(err));
         return;
       }
+      if (isStale()) return;
+      setOwnerLock(validatedLock);
 
       const plainCells = await findPlainCkbCellsAtLock(signer.client, validatedLock, 50);
+      if (isStale()) return;
       setOwnerPlainCellCount(plainCells.length);
       setOwnerPlainCkb(plainCells.reduce((sum, c) => sum + c.cellOutput.capacity, 0n));
-
-      const vaultCodeHash = (sdkOffer?.vaultCodeHash ??
-        TESTNET_VAULT_DEPLOYMENT.codeHash) as Hex;
-      const vaultHashType = sdkOffer?.vaultHashType ?? TESTNET_VAULT_DEPLOYMENT.hashType;
 
       const owned: VaultCellInfo[] = [];
       for await (const v of listVaultsByOwner(
@@ -207,38 +233,42 @@ function DashboardInner() {
       )) {
         owned.push(v);
       }
+      if (isStale()) return;
       setSubscriberVaults(owned);
     } catch (err) {
+      if (isStale()) return;
       setVaultActionMsg({
         tone: "danger",
         text: `Refresh failed: ${err instanceof Error ? err.message : String(err)}`,
       });
     } finally {
-      setRefreshing(false);
+      // A newer refresh owns the flag now and clears it when it finishes.
+      if (!isStale()) setRefreshing(false);
     }
-  }, [signer, sdkOffer]);
+  }, [signer, vaultCodeHash, vaultHashType]);
 
   const refreshProviderVaults = useCallback(async () => {
     if (!signer) return;
     setScanNote(null);
     setScanning(true);
     try {
-      let targetOffer: VaultOffer | null = sdkOffer;
-      if (!targetOffer) {
-        const providerLock = providerFilterAddr
-          ? (await ccc.Address.fromString(providerFilterAddr, signer.client)).script
-          : (await signer.getRecommendedAddressObj()).script;
-        targetOffer = {
-          offerId: "provider-scan",
-          providerLock,
-          tokenType: null,
-          amount: 61n * SHANNONS_PER_CKB,
-          periodBlocks: 100n,
-          vaultCodeHash: TESTNET_VAULT_DEPLOYMENT.codeHash,
-          vaultHashType: TESTNET_VAULT_DEPLOYMENT.hashType,
-          vaultCodeCellDep: TESTNET_VAULT_DEPLOYMENT.cellDep,
-        };
-      }
+      // An explicit address wins; the offer only supplies the default and the token/vault-code to match.
+      const filterAddr = providerFilterAddr.trim();
+      const providerLock = filterAddr
+        ? (await ccc.Address.fromString(filterAddr, signer.client)).script
+        : (sdkOffer?.providerLock ?? (await signer.getRecommendedAddressObj()).script);
+      const targetOffer: VaultOffer = sdkOffer
+        ? { ...sdkOffer, providerLock }
+        : {
+            offerId: "provider-scan",
+            providerLock,
+            tokenType: null,
+            amount: 61n * SHANNONS_PER_CKB,
+            periodBlocks: 100n,
+            vaultCodeHash: TESTNET_VAULT_DEPLOYMENT.codeHash,
+            vaultHashType: TESTNET_VAULT_DEPLOYMENT.hashType,
+            vaultCodeCellDep: TESTNET_VAULT_DEPLOYMENT.cellDep,
+          };
       const list: VaultCellInfo[] = [];
       for await (const v of listVaultsByProvider(signer.client, targetOffer)) {
         list.push(v);
@@ -259,7 +289,8 @@ function DashboardInner() {
     void refreshWalletAndVaults();
   }, [refreshWalletAndVaults]);
 
-  const depositBigInt = useMemo(() => {
+  // null = the text is not a number at all (e.g. "251,5"); empty counts as 0 so the "cover one charge" hint applies.
+  const parsedDeposit = useMemo(() => {
     try {
       if (!sdkOffer) return 0n;
       const trimmed = depositInput.trim();
@@ -269,9 +300,10 @@ function DashboardInner() {
       }
       return BigInt(trimmed);
     } catch {
-      return 0n;
+      return null;
     }
   }, [depositInput, sdkOffer]);
+  const depositBigInt = parsedDeposit ?? 0n;
 
   // U5: Compute exact xUDT vault reserve dynamically via occupiedSize + 16
   const xudtVaultReserveCkb = useMemo(() => {
@@ -441,7 +473,7 @@ function DashboardInner() {
         setPremiumError(`HTTP ${res.status}: ${JSON.stringify(body)}`);
         return;
       }
-      setPremiumResult(body as unknown as PremiumAccessResponse);
+      setPremiumResult(parsePremiumAccessResponse(body));
       setTipBlock(await signer.client.getTip());
     } catch (err) {
       setPremiumError(err instanceof Error ? err.message : String(err));
@@ -471,7 +503,7 @@ function DashboardInner() {
         setPremiumError(`Bearer re-check returned HTTP ${res.status}: ${JSON.stringify(body)}`);
         return;
       }
-      setPremiumResult(body as unknown as PremiumAccessResponse);
+      setPremiumResult(parsePremiumAccessResponse(body));
       if (signer) setTipBlock(await signer.client.getTip());
     } catch (err) {
       setPremiumError(err instanceof Error ? err.message : String(err));
@@ -575,10 +607,16 @@ function DashboardInner() {
     : !ownerLock
       ? "Your wallet's owner lock is not allowlisted."
       : !offerValidated
-        ? "Waiting for the offer to pass SDK validation."
-        : payableCharges < 1n
-          ? "Deposit must cover at least one recurring charge."
-          : "";
+        ? offerError
+          ? "Resolve the offer error above before creating a vault."
+          : "Waiting for the offer to pass SDK validation."
+        : parsedDeposit === null
+          ? sdkOffer?.tokenType == null
+            ? 'Enter a valid amount, using "." as the decimal separator.'
+            : "Enter a whole number of token units."
+          : payableCharges < 1n
+            ? "Deposit must cover at least one recurring charge."
+            : "";
 
   function handleTabChange(next: Tab) {
     setTab(next);

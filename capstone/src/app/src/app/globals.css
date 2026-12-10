@@ -1,6 +1,6 @@
 /* ───────────── Design tokens ─────────────
    Style: Minimalism / Swiss. Follows the system scheme; the topbar toggle pins an override
-   through <meta name="color-scheme"> (see Topbar.tsx). Gold = primary action, never used for status alone.
+   through <html data-theme> (see Topbar.tsx). Gold = primary action, never used for status alone.
    Every text/background pair below is ≥ 4.5:1 (UI borders/rings ≥ 3:1). Pairs read light-dark(light, dark). */
 :root {
   color-scheme: light dark;
@@ -37,9 +37,9 @@
   --scheme: light;
   @media (prefers-color-scheme: dark) { --scheme: dark; }
 
-  /* <meta> is only a hint and author CSS wins, so map the override back to the property. */
-  &:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; --scheme: dark; }
-  &:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; --scheme: light; }
+  /* The topbar toggle pins a scheme through data-theme on <html>; no attribute = follow the system. */
+  &[data-theme="dark"] { color-scheme: dark; --scheme: dark; }
+  &[data-theme="light"] { color-scheme: light; --scheme: light; }
 }
 
 /* Shared by .badge and .alert */

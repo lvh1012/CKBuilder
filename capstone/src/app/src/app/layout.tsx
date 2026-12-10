@@ -22,11 +22,12 @@ export const metadata: Metadata = {
     "Non-custodial L1 recurring payments on Nervos CKB with HTTP 402 access control (CKB & xUDT)",
 };
 
-// "light dark" = follow the system; the Topbar toggle swaps it for a pinned "light" / "dark".
+// "light dark" = follow the system; a pinned theme is applied through data-theme on <html> (see globals.css).
 export const viewport: Viewport = { colorScheme: "light dark" };
 
 // Runs before first paint so a pinned theme never flashes the wrong palette. No stored value = follow the system.
-const THEME_INIT = `try{var t=localStorage.getItem("theme");if(t)document.querySelector('meta[name="color-scheme"]').content=t}catch(e){}`;
+// It targets <html> (suppressHydrationWarning) rather than the React-managed <meta>, so hydration never sees a mismatch.
+const THEME_INIT = `try{var t=localStorage.getItem("theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}`;
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (

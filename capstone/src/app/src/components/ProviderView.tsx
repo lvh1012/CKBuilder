@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { VaultCellInfo } from "@autopay/sdk";
-import { formatAmount, formatCkb, shortHex, vaultStatus } from "../lib/format";
+import { ccc } from "@ckb-ccc/connector-react";
+import { formatAmount, shortHex, vaultStatus } from "../lib/format";
 import { ActionMessage, type ActionNote, Badge, Icon, Spinner, TxLink } from "./ui";
 
 interface ProviderViewProps {
@@ -107,7 +108,7 @@ export function ProviderView({
               </button>
             </div>
             <span id="provider-addr-hint" className="hint">
-              Defaults to the fetched offer&apos;s provider, or your connected wallet.
+              Leave empty to use the fetched offer&apos;s provider, or your connected wallet.
             </span>
           </form>
           <ActionMessage note={scanNote} />
@@ -118,10 +119,10 @@ export function ProviderView({
         <div className="stat">
           <span className="stat-label">Locked CKB</span>
           <span className="stat-value">
-            {formatCkb(summary.totalCkbLocked)} <small>CKB</small>
+            {ccc.fixedPointToString(summary.totalCkbLocked)} <small>CKB</small>
           </span>
           <span className="stat-hint">
-            {formatCkb(summary.ckbRecurringPerPeriod)} CKB / period recurring
+            {ccc.fixedPointToString(summary.ckbRecurringPerPeriod)} CKB / period recurring
           </span>
         </div>
         <div className="stat">
