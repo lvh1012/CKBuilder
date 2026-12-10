@@ -1,0 +1,51 @@
+# Render 1-Click Blueprint for CKB Autopay Vault — HTTP 402 Demo API (Free Tier, No Credit Card)
+# Docs: capstone/src/DEPLOYMENT.md
+services:
+  - type: web
+    name: ckb-autopay-demo-api
+    runtime: docker
+    plan: free
+    region: singapore
+    autoDeploy: false # Controlled by CI-gated CD (.github/workflows/capstone-cd.yml)
+    dockerfilePath: ./capstone/src/demo-api/Dockerfile
+    dockerContext: ./capstone/src
+    healthCheckPath: /health
+    envVars:
+      - key: HOST
+        value: "0.0.0.0"
+      - key: NETWORK
+        value: testnet
+      - key: RPC_URL
+        value: https://testnet.ckbapp.dev/
+      - key: OFFER_ID
+        value: premium-api-v1
+      # CKB mode default: 61 CKB (Secp256k1 providerLock) / 100 blocks (~13 min)
+      # To switch to xUDT mode, set TOKEN_TYPE_JSON and adjust OFFER_AMOUNT in Render Dashboard.
+      - key: OFFER_AMOUNT
+        value: "6100000000"
+      - key: OFFER_PERIOD_BLOCKS
+        value: "100"
+      # 75 blocks (~10 min) covers GitHub Actions 5-min cron jitter + CKB ProposalWindow(2, 10)
+      - key: GRACE_BLOCKS
+        value: "75"
+      - key: MIN_CONFIRMATIONS
+        value: "0"
+      # Immutable Pudge Testnet data2 deployment (Week 10 — output[0].type === null)
+      - key: VAULT_CODE_HASH
+        value: "0xdb1bfe434659ef18b6d923d83b33e6fb59e29b7453403113664fe229b1c4511e"
+      - key: VAULT_HASH_TYPE
+        value: data2
+      - key: VAULT_DEP_TX_HASH
+        value: "0xab0f1d378a29a2206c6ec4742f12a588f42d7998426b404c7a2204d5c240813b"
+      - key: VAULT_DEP_INDEX
+        value: "0"
+      # Auto-generated >= 32-byte secret on Render
+      - key: DEMO_API_HMAC_SECRET
+        generateValue: true
+      # Fill these 3 values in Render Dashboard after running `pnpm deploy:gen-keys` & deploying Vercel:
+      - key: PROVIDER_ADDRESS
+        sync: false
+      - key: DEMO_API_ORIGIN
+        sync: false
+      - key: DEMO_API_CORS_ORIGINS
+        sync: false

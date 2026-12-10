@@ -1,0 +1,106 @@
+name: Autopay Keeper (Cron)
+
+on:
+  schedule:
+    # Polls Pudge Testnet every 5 minutes (isolated from Render Free web container)
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      ping_health:
+        description: "Also ping DEMO_API_HEALTH_URL if configured"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Never overlap two Keeper runs (protects FEE_PRIVKEY UTXOs from RBF self-conflict)
+  group: autopay-keeper
+  cancel-in-progress: false
+
+jobs:
+  keeper-poll:
+    name: Run Keeper single poll cycle (--once)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: capstone/src
+    steps:
+      - name: Check Keeper activation guard
+        id: guard
+        env:
+          KEEPER_ENABLED: ${{ vars.KEEPER_ENABLED }}
+          HAS_FEE_PRIVKEY: ${{ secrets.FEE_PRIVKEY != '' }}
+          HAS_PROVIDER_ADDR: ${{ secrets.PROVIDER_ADDRESS != '' || vars.PROVIDER_ADDRESS != '' || secrets.PROVIDER_PRIVKEY != '' }}
+        run: |
+          if [ "$KEEPER_ENABLED" != "true" ] || [ "$HAS_FEE_PRIVKEY" != "true" ] || [ "$HAS_PROVIDER_ADDR" != "true" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Autopay Keeper Skipped (Not Enabled Yet)"
+              echo ""
+              echo "Set GitHub Repository Variable \`KEEPER_ENABLED=true\` and Secrets \`FEE_PRIVKEY\` + \`PROVIDER_ADDRESS\` (see \`capstone/src/DEPLOYMENT.md\`) to activate scheduled collections."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.guard.outputs.ready == 'true'
+
+      - name: Setup pnpm
+        if: steps.guard.outputs.ready == 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12.21.0"
+
+      - name: Setup Node.js 22
+        if: steps.guard.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: capstone/src/pnpm-lock.yaml
+
+      - name: Install dependencies
+        if: steps.guard.outputs.ready == 'true'
+        run: pnpm install --frozen-lockfile --filter @autopay/keeper...
+
+      - name: Build @autopay/sdk and @autopay/keeper
+        if: steps.guard.outputs.ready == 'true'
+        run: pnpm --filter @autopay/sdk build && pnpm --filter @autopay/keeper build
+
+      - name: Execute single Keeper poll cycle (--once)
+        if: steps.guard.outputs.ready == 'true'
+        env:
+          NETWORK: ${{ vars.KEEPER_NETWORK || 'testnet' }}
+          RPC_URL: ${{ vars.RPC_URL || 'https://testnet.ckbapp.dev/' }}
+          FEE_PRIVKEY: ${{ secrets.FEE_PRIVKEY }}
+          PROVIDER_PRIVKEY: ${{ secrets.PROVIDER_PRIVKEY }}
+          PROVIDER_ADDRESS: ${{ secrets.PROVIDER_ADDRESS || vars.PROVIDER_ADDRESS }}
+          OFFER_ID: ${{ vars.OFFER_ID || 'premium-api-v1' }}
+          OFFER_AMOUNT: ${{ vars.OFFER_AMOUNT || '6100000000' }}
+          OFFER_PERIOD_BLOCKS: ${{ vars.OFFER_PERIOD_BLOCKS || '100' }}
+          TOKEN_TYPE_JSON: ${{ vars.TOKEN_TYPE_JSON }}
+          VAULT_CODE_HASH: ${{ vars.VAULT_CODE_HASH || '0xdb1bfe434659ef18b6d923d83b33e6fb59e29b7453403113664fe229b1c4511e' }}
+          VAULT_HASH_TYPE: ${{ vars.VAULT_HASH_TYPE || 'data2' }}
+          VAULT_DEP_TX_HASH: ${{ vars.VAULT_DEP_TX_HASH || '0xab0f1d378a29a2206c6ec4742f12a588f42d7998426b404c7a2204d5c240813b' }}
+          VAULT_DEP_INDEX: ${{ vars.VAULT_DEP_INDEX || '0' }}
+          PROPOSAL_LEAD_BLOCKS: ${{ vars.PROPOSAL_LEAD_BLOCKS || '3' }}
+          FEE_RATE: ${{ vars.FEE_RATE || '2000' }}
+          MAX_FEE_RATE: ${{ vars.MAX_FEE_RATE || '100000' }}
+          MAX_FALLBACK_CKB_PER_CYCLE: ${{ vars.MAX_FALLBACK_CKB_PER_CYCLE || '300' }}
+          MAX_CLOSES_PER_CYCLE: ${{ vars.MAX_CLOSES_PER_CYCLE || '5' }}
+        run: node keeper/dist/cli.js --once
+
+      - name: Optional Demo API keep-alive ping (disabled unless DEMO_API_HEALTH_URL is set)
+        if: |
+          steps.guard.outputs.ready == 'true' &&
+          vars.DEMO_API_HEALTH_URL != '' &&
+          (github.event_name == 'schedule' || inputs.ping_health == true)
+        env:
+          HEALTH_URL: ${{ vars.DEMO_API_HEALTH_URL }}
+        run: |
+          curl -fsS --max-time 60 "$HEALTH_URL" >/dev/null
+          echo "Pinged $HEALTH_URL successfully."

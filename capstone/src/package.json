@@ -8,7 +8,8 @@
     "test": "pnpm -r --if-present run test",
     "test:devnet": "jest --config jest.devnet.config.cjs --runInBand",
     "build": "pnpm -r --if-present run build",
-    "demo": "tsx scripts/demo.ts"
+    "demo": "tsx scripts/demo.ts",
+    "deploy:gen-keys": "tsx scripts/gen-testnet-keys.ts"
   },
   "devDependencies": {
     "@autopay/demo-api": "workspace:*",

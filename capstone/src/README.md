@@ -116,10 +116,14 @@ pnpm demo
 pnpm --filter @autopay/sdk exec autopay-rescue --help
 OWNER_PRIVKEY=0x... pnpm --filter @autopay/sdk exec autopay-rescue \
   --network testnet --rpc https://testnet.ckbapp.dev/ --dry-run
+
+# Generate isolated Pudge Testnet keys (FEE_PRIVKEY != PROVIDER_ADDRESS) for Free SaaS deploy
+pnpm deploy:gen-keys
 ```
 
 ## Documentation
 
+- [Free SaaS Deployment & CI-Gated CD Guide](DEPLOYMENT.md) — Zero-credit-card 1-click deployment on Vercel Free (`app/`) + Render Free (`demo-api/` Docker) + GitHub Actions Cron (`keeper --once`) & CI-gated CD.
 - [Architecture & Security Design](docs/design.md) — Decision 0 status, threat model, cell layouts, Mermaid flows, and invariant-to-test mapping.
 - [System Analysis & Design Specification](Capstone%20System%20Design.en.md) — Full L1/off-chain protocol specification, error code registry, and evidence catalog.
 - [Capstone Roadmap](Capstone%20Roadmap.en.md) — Research findings, Decisions 0–12, and Weeks 9–12 schedule.

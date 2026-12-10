@@ -36,6 +36,25 @@ function parseHexKey(name: string, required: boolean): Hex | undefined {
 }
 
 async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(
+      [
+        "Usage: node dist/cli.js [--once]",
+        "",
+        "Options:",
+        "  --once    Run exactly one poll cycle and exit (for GitHub Actions / cron).",
+        "            Also enabled via KEEPER_ONCE=true.",
+        "  --help    Show this help message.",
+      ].join("\n"),
+    );
+    return;
+  }
+
+  const runOnce =
+    args.includes("--once") ||
+    process.env["KEEPER_ONCE"]?.trim().toLowerCase() === "true";
+
   const network = (process.env["NETWORK"]?.trim() ?? "testnet") as AutopayNetwork;
   const rpcUrl =
     process.env["RPC_URL"]?.trim() ??
@@ -147,6 +166,29 @@ async function main(): Promise<void> {
 
   process.on("SIGINT", () => engine.stop());
   process.on("SIGTERM", () => engine.stop());
+
+  if (runOnce) {
+    await engine.initialize();
+    const summary = await engine.runPollCycle();
+    console.log(
+      JSON.stringify(
+        {
+          level: "info",
+          event: "keeper_once_complete",
+          tip: summary.tip,
+          scanned: summary.scanned,
+          due: summary.due,
+          collected: summary.collected,
+          closed: summary.closed,
+          skipped: summary.skipped,
+          errors: summary.errors,
+          outcomes: summary.outcomes,
+        },
+        (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v),
+      ),
+    );
+    return;
+  }
 
   await engine.start();
 }

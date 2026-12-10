@@ -769,4 +769,81 @@ describe("keeper 5: security hardening regressions (K1–K4)", () => {
     assert.equal(indexerTimeout.kind, "RPC_TRANSIENT");
     assert.equal(indexerTimeout.clearCache, true);
   });
+
+  it("CLI --help and --once execute a single poll cycle and exit cleanly (GitHub Actions cron)", async () => {
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const http = await import("node:http");
+    const path = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const execFileAsync = promisify(execFile);
+
+    const cliPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../dist/cli.js",
+    );
+
+    const helpRes = await execFileAsync(process.execPath, [cliPath, "--help"]);
+    assert.match(helpRes.stdout, /--once/);
+    assert.match(helpRes.stdout, /KEEPER_ONCE=true/);
+
+    // Spin up a lightweight local mock JSON-RPC returning tip=500 and 0 cells
+    const rpcServer = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        const parsed = JSON.parse(body);
+        const makeResp = (reqObj) => {
+          const m = reqObj.method;
+          let result = null;
+          if (m === "get_tip_block_number") result = "0x1f4";
+          else if (m === "get_cells") result = { objects: [], last_cursor: "0x" };
+          else if (m === "get_indexer_tip") {
+            result = { block_number: "0x1f4", block_hash: `0x${"11".repeat(32)}` };
+          }
+          return { jsonrpc: "2.0", id: reqObj.id, result };
+        };
+        const out = Array.isArray(parsed) ? parsed.map(makeResp) : makeResp(parsed);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(out));
+      });
+    });
+
+    await new Promise((resolve) => rpcServer.listen(0, "127.0.0.1", resolve));
+    try {
+      const addr = rpcServer.address();
+      const rpcUrl = `http://127.0.0.1:${addr.port}`;
+      const provClient = new ccc.ClientPublicTestnet({ url: rpcUrl });
+      const provSigner = new ccc.SignerCkbPrivateKey(provClient, TEST_PRIVKEYS.provider);
+      const provAddr = await provSigner.getRecommendedAddress();
+
+      const { stdout } = await execFileAsync(process.execPath, [cliPath, "--once"], {
+        env: {
+          ...process.env,
+          NETWORK: "testnet",
+          RPC_URL: rpcUrl,
+          FEE_PRIVKEY: TEST_PRIVKEYS.fee,
+          PROVIDER_ADDRESS: provAddr,
+          OFFER_AMOUNT: String(61n * SHANNONS),
+          OFFER_PERIOD_BLOCKS: "100",
+        },
+        timeout: 15_000,
+      });
+
+      const lines = stdout
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l));
+      const doneEvt = lines.find((l) => l.event === "keeper_once_complete");
+      assert.ok(doneEvt, "expected keeper_once_complete structured log");
+      assert.equal(doneEvt.tip, "500");
+      assert.equal(doneEvt.scanned, 0);
+      assert.equal(doneEvt.errors, 0);
+    } finally {
+      await new Promise((resolve) => rpcServer.close(resolve));
+    }
+  });
 });
+

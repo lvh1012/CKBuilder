@@ -1,0 +1,259 @@
+name: Capstone CD (CI-Gated Free SaaS Deploy)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "capstone/src/**"
+      - "render.yaml"
+      - ".github/workflows/capstone-cd.yml"
+  workflow_dispatch:
+    inputs:
+      skip_keeper_smoke:
+        description: "Skip post-deploy Keeper --once run"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: capstone-cd-prod
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: CI Quality & Container Gate
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: capstone/src
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12.21.0"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: capstone/src/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build all TypeScript packages & Next.js Web UI
+        run: pnpm build
+
+      - name: Typecheck all workspace packages
+        run: pnpm typecheck
+
+      - name: Run offline unit & security regression tests
+        run: pnpm test
+
+      - name: Verify Demo API multi-stage Docker image builds cleanly
+        run: docker build -f demo-api/Dockerfile -t autopay-demo-api:cd-check .
+
+  deploy-render:
+    name: Deploy Demo API (Render Free) & Smoke Test
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Trigger Render Deploy Hook (or skip safely if unconfigured)
+        id: trigger
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Render CD Skipped (Not Configured Yet)"
+              echo "Add secret \`RENDER_DEPLOY_HOOK_URL\` and variable \`DEMO_API_URL\` (see \`capstone/src/DEPLOYMENT.md\`) to enable automatic Render deployments."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL" >/dev/null
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+          echo "Triggered Render Deploy Hook successfully."
+
+      - name: Wait for Render Free /health and verify HTTP 402 + CORS smoke test
+        if: steps.trigger.outputs.deployed == 'true' && vars.DEMO_API_URL != ''
+        env:
+          DEMO_API_URL: ${{ vars.DEMO_API_URL }}
+          WEB_UI_URL: ${{ vars.WEB_UI_URL }}
+        run: |
+          BASE_URL="${DEMO_API_URL%/}"
+          echo "Waiting 20s for Render deploy rollout before polling $BASE_URL/health ..."
+          sleep 20
+
+          OK=false
+          for i in $(seq 1 24); do
+            if curl -fsS --max-time 20 "$BASE_URL/health" | grep -q '"status":"ok"'; then
+              OK=true
+              echo "Render /health is UP (attempt $i)."
+              break
+            fi
+            echo "Health check attempt $i/24 pending; sleeping 10s..."
+            sleep 10
+          done
+
+          if [ "$OK" != "true" ]; then
+            echo "Render /health did not become ready within timeout." >&2
+            exit 1
+          fi
+
+          # Smoke test 1: GET /premium returns HTTP 402 with Cache-Control: no-store and offer + challenge
+          HEADERS_FILE="$(mktemp)"
+          BODY_FILE="$(mktemp)"
+          STATUS="$(curl -sS --max-time 30 -D "$HEADERS_FILE" -o "$BODY_FILE" -w '%{http_code}' "$BASE_URL/premium")"
+          echo "GET /premium -> HTTP $STATUS"
+          if [ "$STATUS" != "402" ]; then
+            echo "Expected HTTP 402 from $BASE_URL/premium, got $STATUS" >&2
+            cat "$BODY_FILE" >&2
+            exit 1
+          fi
+          if ! grep -iq '^cache-control:.*no-store' "$HEADERS_FILE"; then
+            echo "Missing Cache-Control: no-store header on 402 response" >&2
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            if (data.error !== "payment_required") throw new Error("unexpected error field");
+            if (!data.offer?.offerId || !data.offer?.amount) throw new Error("missing offer");
+            if (!data.challenge?.nonce || !data.challenge?.expiresAt) throw new Error("missing challenge");
+            console.log("402 JSON smoke OK:", { origin: data.origin, offerId: data.offer.offerId, amount: data.offer.amount });
+          ' "$BODY_FILE"
+
+          # Smoke test 2: CORS preflight if WEB_UI_URL is configured
+          if [ -n "$WEB_UI_URL" ]; then
+            UI_ORIGIN="${WEB_UI_URL%/}"
+            CORS_HEADERS="$(mktemp)"
+            CORS_STATUS="$(curl -sS --max-time 20 -X OPTIONS \
+              -H "Origin: $UI_ORIGIN" \
+              -H "Access-Control-Request-Method: GET" \
+              -H "Access-Control-Request-Headers: X-Autopay-Auth" \
+              -D "$CORS_HEADERS" -o /dev/null -w '%{http_code}' "$BASE_URL/premium")"
+            echo "OPTIONS /premium (Origin: $UI_ORIGIN) -> HTTP $CORS_STATUS"
+            if [ "$CORS_STATUS" != "204" ] && [ "$CORS_STATUS" != "200" ]; then
+              echo "Unexpected CORS preflight status: $CORS_STATUS" >&2
+              exit 1
+            fi
+            if ! grep -iq "^access-control-allow-origin: *$UI_ORIGIN" "$CORS_HEADERS"; then
+              echo "CORS Access-Control-Allow-Origin mismatch for $UI_ORIGIN" >&2
+              cat "$CORS_HEADERS" >&2
+              exit 1
+            fi
+          fi
+
+  deploy-vercel:
+    name: Deploy Web UI (Vercel Free) & Smoke Test
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Trigger Vercel Deploy Hook (or skip safely if unconfigured)
+        id: trigger
+        env:
+          VERCEL_DEPLOY_HOOK_URL: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$VERCEL_DEPLOY_HOOK_URL" ]; then
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Vercel CD Skipped (Not Configured Yet)"
+              echo "Add secret \`VERCEL_DEPLOY_HOOK_URL\` and variable \`WEB_UI_URL\` (see \`capstone/src/DEPLOYMENT.md\`) to enable automatic Vercel deployments."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          curl -fsS -X POST "$VERCEL_DEPLOY_HOOK_URL" >/dev/null
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+          echo "Triggered Vercel Deploy Hook successfully."
+
+      - name: Verify Web UI responds HTTP 200
+        if: steps.trigger.outputs.deployed == 'true' && vars.WEB_UI_URL != ''
+        env:
+          WEB_UI_URL: ${{ vars.WEB_UI_URL }}
+        run: |
+          UI_URL="${WEB_UI_URL%/}"
+          echo "Waiting 25s for Vercel build/rollout before checking $UI_URL ..."
+          sleep 25
+          for i in $(seq 1 12); do
+            STATUS="$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$UI_URL" || true)"
+            if [ "$STATUS" = "200" ]; then
+              echo "Vercel Web UI is UP (HTTP 200, attempt $i)."
+              exit 0
+            fi
+            echo "Web UI check attempt $i/12 returned $STATUS; sleeping 10s..."
+            sleep 10
+          done
+          echo "Web UI check did not return HTTP 200 within timeout." >&2
+          exit 1
+
+  post-deploy-keeper-smoke:
+    name: Post-Deploy Keeper Single Cycle (--once)
+    needs: [deploy-render]
+    if: ${{ !inputs.skip_keeper_smoke && vars.KEEPER_ENABLED == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: capstone/src
+    steps:
+      - name: Check Keeper secrets
+        id: guard
+        env:
+          HAS_FEE_PRIVKEY: ${{ secrets.FEE_PRIVKEY != '' }}
+          HAS_PROVIDER_ADDR: ${{ secrets.PROVIDER_ADDRESS != '' || vars.PROVIDER_ADDRESS != '' || secrets.PROVIDER_PRIVKEY != '' }}
+        run: |
+          if [ "$HAS_FEE_PRIVKEY" != "true" ] || [ "$HAS_PROVIDER_ADDR" != "true" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.guard.outputs.ready == 'true'
+
+      - name: Setup pnpm
+        if: steps.guard.outputs.ready == 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12.21.0"
+
+      - name: Setup Node.js 22
+        if: steps.guard.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: capstone/src/pnpm-lock.yaml
+
+      - name: Install & build Keeper
+        if: steps.guard.outputs.ready == 'true'
+        run: |
+          pnpm install --frozen-lockfile --filter @autopay/keeper...
+          pnpm --filter @autopay/sdk build && pnpm --filter @autopay/keeper build
+
+      - name: Run Keeper single cycle (--once)
+        if: steps.guard.outputs.ready == 'true'
+        env:
+          NETWORK: ${{ vars.KEEPER_NETWORK || 'testnet' }}
+          RPC_URL: ${{ vars.RPC_URL || 'https://testnet.ckbapp.dev/' }}
+          FEE_PRIVKEY: ${{ secrets.FEE_PRIVKEY }}
+          PROVIDER_PRIVKEY: ${{ secrets.PROVIDER_PRIVKEY }}
+          PROVIDER_ADDRESS: ${{ secrets.PROVIDER_ADDRESS || vars.PROVIDER_ADDRESS }}
+          OFFER_ID: ${{ vars.OFFER_ID || 'premium-api-v1' }}
+          OFFER_AMOUNT: ${{ vars.OFFER_AMOUNT || '6100000000' }}
+          OFFER_PERIOD_BLOCKS: ${{ vars.OFFER_PERIOD_BLOCKS || '100' }}
+          TOKEN_TYPE_JSON: ${{ vars.TOKEN_TYPE_JSON }}
+          VAULT_CODE_HASH: ${{ vars.VAULT_CODE_HASH || '0xdb1bfe434659ef18b6d923d83b33e6fb59e29b7453403113664fe229b1c4511e' }}
+          VAULT_HASH_TYPE: ${{ vars.VAULT_HASH_TYPE || 'data2' }}
+          VAULT_DEP_TX_HASH: ${{ vars.VAULT_DEP_TX_HASH || '0xab0f1d378a29a2206c6ec4742f12a588f42d7998426b404c7a2204d5c240813b' }}
+          VAULT_DEP_INDEX: ${{ vars.VAULT_DEP_INDEX || '0' }}
+        run: node keeper/dist/cli.js --once

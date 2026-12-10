@@ -217,6 +217,56 @@ function parseOfferChallengeResponse(
   };
 }
 
+/**
+ * Cold-start resilient fetch for Render Free Web Services (~30–50s wake-up after 15m idle).
+ * Surfaces a friendly wake notice if the request takes > 3.5s and retries once on transient 502/503/504 or network error.
+ */
+async function fetchApiWithColdStart(
+  url: string,
+  init: RequestInit,
+  onWakeNotice: (msg: string) => void,
+): Promise<Response> {
+  const MAX_ATTEMPTS = 2;
+  const ATTEMPT_TIMEOUT_MS = 65_000;
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const controller = new AbortController();
+    const wakeTimer = setTimeout(() => {
+      onWakeNotice(
+        attempt === 1
+          ? "Waking up Demo API on Render Free (~30–50s on cold start)..."
+          : "Still waking up Demo API (retry 2/2)...",
+      );
+    }, 3_500);
+    const timeoutTimer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
+
+    try {
+      const res = await fetch(url, { ...init, signal: controller.signal });
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < MAX_ATTEMPTS) {
+        onWakeNotice(`Demo API returned HTTP ${res.status} while waking up; retrying in 3s...`);
+        await new Promise((r) => setTimeout(r, 3_000));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastError = err;
+      if (attempt < MAX_ATTEMPTS) {
+        onWakeNotice("Demo API is waking up on Render Free; retrying automatically in 3s...");
+        await new Promise((r) => setTimeout(r, 3_000));
+        continue;
+      }
+    } finally {
+      clearTimeout(wakeTimer);
+      clearTimeout(timeoutTimer);
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Demo API request failed after cold-start retry");
+}
+
 function SyncProgress({ stage, errorText }: { stage: SyncStage; errorText: string }) {
   const currentIdx = SYNC_STEPS.findIndex((s) => s.key === stage);
   return (
@@ -259,6 +309,7 @@ function DashboardInner() {
   const [parsedOffer, setParsedOffer] = useState<ParsedOfferState | null>(null);
   const [offerValidated, setOfferValidated] = useState(false);
   const [offerError, setOfferError] = useState("");
+  const [apiWakeNotice, setApiWakeNotice] = useState("");
   const [depositInput, setDepositInput] = useState("251");
   const [deadlockWarning, setDeadlockWarning] = useState("");
 
@@ -289,11 +340,14 @@ function DashboardInner() {
   const fetchOffer = useCallback(async (): Promise<ParsedOfferState | null> => {
     setOfferError("");
     setOfferValidated(false);
+    setApiWakeNotice("");
     try {
       const targetUrl = parseHttpUrl(apiUrl, "Demo API URL");
-      const res = await fetch(`${targetUrl.origin}/premium`, {
-        method: "GET",
-      });
+      const res = await fetchApiWithColdStart(
+        `${targetUrl.origin}/premium`,
+        { method: "GET" },
+        setApiWakeNotice,
+      );
       const json = (await res.json()) as OfferChallengeResponse;
       if (res.status === 429) {
         setOfferError("Demo API returned 429 Too Many Requests (nonce store full). Retry shortly.");
@@ -322,6 +376,8 @@ function DashboardInner() {
         `Offer check failed for ${apiUrl}: ${e instanceof Error ? e.message : String(e)}`,
       );
       return null;
+    } finally {
+      setApiWakeNotice("");
     }
   }, [apiUrl, signer]);
 
@@ -593,10 +649,14 @@ function DashboardInner() {
         signType: sig.signType,
       });
 
-      const res = await fetch(`${targetUrl.origin}/premium`, {
-        method: "GET",
-        headers: { "X-Autopay-Auth": header },
-      });
+      const res = await fetchApiWithColdStart(
+        `${targetUrl.origin}/premium`,
+        {
+          method: "GET",
+          headers: { "X-Autopay-Auth": header },
+        },
+        setApiWakeNotice,
+      );
       const body = (await res.json()) as Record<string, unknown>;
       if (res.status !== 200) {
         setPremiumError(`HTTP ${res.status}: ${JSON.stringify(body)}`);
@@ -606,18 +666,25 @@ function DashboardInner() {
       setTipBlock(await signer.client.getTip());
     } catch (err) {
       setPremiumError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setApiWakeNotice("");
     }
   }
 
   async function handleRecheckSessionToken() {
     if (!premiumResult) return;
     setPremiumError("");
+    setApiWakeNotice("");
     try {
       const targetUrl = parseHttpUrl(apiUrl, "Demo API URL");
-      const res = await fetch(`${targetUrl.origin}/premium`, {
-        method: "GET",
-        headers: { Authorization: `Bearer ${premiumResult.sessionToken}` },
-      });
+      const res = await fetchApiWithColdStart(
+        `${targetUrl.origin}/premium`,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${premiumResult.sessionToken}` },
+        },
+        setApiWakeNotice,
+      );
       const body = (await res.json()) as Record<string, unknown>;
       if (res.status !== 200) {
         setPremiumError(`Bearer re-check returned HTTP ${res.status}: ${JSON.stringify(body)}`);
@@ -627,6 +694,8 @@ function DashboardInner() {
       if (signer) setTipBlock(await signer.client.getTip());
     } catch (err) {
       setPremiumError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setApiWakeNotice("");
     }
   }
 
@@ -881,6 +950,7 @@ function DashboardInner() {
                   Fetch 402 Offer
                 </button>
               </div>
+              {apiWakeNotice && <div className="alert alert-warn">{apiWakeNotice}</div>}
               {offerError && <div className="alert alert-danger">{offerError}</div>}
 
               {sdkOffer && parsedOffer && (
