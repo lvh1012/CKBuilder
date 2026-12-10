@@ -36,6 +36,7 @@ import { OfferCard, type SyncStage } from "./OfferCard";
 import { ProviderView } from "./ProviderView";
 import { Topbar, type Tab } from "./Topbar";
 import { UnlockCard } from "./UnlockCard";
+import type { ActionNote } from "./ui";
 import { VaultList } from "./VaultList";
 import { WalletStatus } from "./WalletStatus";
 
@@ -82,7 +83,9 @@ function DashboardInner() {
   // Vault lists
   const [subscriberVaults, setSubscriberVaults] = useState<VaultCellInfo[]>([]);
   const [providerVaults, setProviderVaults] = useState<VaultCellInfo[]>([]);
-  const [vaultActionMsg, setVaultActionMsg] = useState("");
+  // Each tab owns its message so a background failure on one tab never shows up on the other.
+  const [vaultActionMsg, setVaultActionMsg] = useState<ActionNote | null>(null);
+  const [scanNote, setScanNote] = useState<ActionNote | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [providerFilterAddr, setProviderFilterAddr] = useState("");
 
@@ -206,7 +209,10 @@ function DashboardInner() {
       }
       setSubscriberVaults(owned);
     } catch (err) {
-      setVaultActionMsg(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
+      setVaultActionMsg({
+        tone: "danger",
+        text: `Refresh failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
     } finally {
       setRefreshing(false);
     }
@@ -214,6 +220,7 @@ function DashboardInner() {
 
   const refreshProviderVaults = useCallback(async () => {
     if (!signer) return;
+    setScanNote(null);
     setScanning(true);
     try {
       let targetOffer: VaultOffer | null = sdkOffer;
@@ -239,9 +246,10 @@ function DashboardInner() {
       setProviderVaults(list);
       setTipBlock(await signer.client.getTip());
     } catch (err) {
-      setVaultActionMsg(
-        `Provider scan failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      setScanNote({
+        tone: "danger",
+        text: `Provider scan failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
     } finally {
       setScanning(false);
     }
@@ -337,7 +345,7 @@ function DashboardInner() {
   async function handleCreateVault() {
     if (!signer || !sdkOffer || !offerValidated) return;
     setSyncError("");
-    setVaultActionMsg("");
+    setVaultActionMsg(null);
     setLastTxHash("");
     setSyncStage("signing");
 
@@ -475,7 +483,7 @@ function DashboardInner() {
 
   async function handleTopUp(v: VaultCellInfo, rawAmount: string) {
     if (!signer || actionBusy) return;
-    setVaultActionMsg("");
+    setVaultActionMsg(null);
     setActionBusy(true);
     try {
       const addAmount =
@@ -490,13 +498,17 @@ function DashboardInner() {
         graceBlocks,
         currentTip: tipBlock,
       });
-      setVaultActionMsg(
-        `Top-up sent: ${res.txHash}${res.warning ? ` | ${res.warning}` : ""}`,
-      );
+      setVaultActionMsg({
+        tone: "info",
+        text: `Top-up sent: ${res.txHash}${res.warning ? ` | ${res.warning}` : ""}`,
+      });
       await waitForCommitAndIndexer(signer.client, res.txHash);
       await refreshWalletAndVaults();
     } catch (err) {
-      setVaultActionMsg(`Top-up failed: ${err instanceof Error ? err.message : String(err)}`);
+      setVaultActionMsg({
+        tone: "danger",
+        text: `Top-up failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
     } finally {
       setActionBusy(false);
     }
@@ -504,7 +516,7 @@ function DashboardInner() {
 
   async function handleWithdraw(v: VaultCellInfo, rawAmount: string) {
     if (!signer || actionBusy) return;
-    setVaultActionMsg("");
+    setVaultActionMsg(null);
     setActionBusy(true);
     try {
       const withdrawAmount =
@@ -519,13 +531,17 @@ function DashboardInner() {
         graceBlocks,
         currentTip: tipBlock,
       });
-      setVaultActionMsg(
-        `Partial withdraw sent: ${res.txHash}${res.warning ? ` | ${res.warning}` : ""}`,
-      );
+      setVaultActionMsg({
+        tone: "info",
+        text: `Partial withdraw sent: ${res.txHash}${res.warning ? ` | ${res.warning}` : ""}`,
+      });
       await waitForCommitAndIndexer(signer.client, res.txHash);
       await refreshWalletAndVaults();
     } catch (err) {
-      setVaultActionMsg(`Withdraw failed: ${err instanceof Error ? err.message : String(err)}`);
+      setVaultActionMsg({
+        tone: "danger",
+        text: `Withdraw failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
     } finally {
       setActionBusy(false);
     }
@@ -533,17 +549,20 @@ function DashboardInner() {
 
   async function handleCancel(v: VaultCellInfo) {
     if (!signer || actionBusy) return;
-    setVaultActionMsg("");
+    setVaultActionMsg(null);
     setActionBusy(true);
     try {
       const res = await cancel(signer, [v.cell], {
         vaultCodeCellDep: sdkOffer?.vaultCodeCellDep ?? TESTNET_VAULT_DEPLOYMENT.cellDep,
       });
-      setVaultActionMsg(`Cancel sent: ${res.txHash}`);
+      setVaultActionMsg({ tone: "info", text: `Cancel sent: ${res.txHash}` });
       await waitForCommitAndIndexer(signer.client, res.txHash);
       await refreshWalletAndVaults();
     } catch (err) {
-      setVaultActionMsg(`Cancel failed: ${err instanceof Error ? err.message : String(err)}`);
+      setVaultActionMsg({
+        tone: "danger",
+        text: `Cancel failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
     } finally {
       setActionBusy(false);
     }
@@ -563,7 +582,6 @@ function DashboardInner() {
 
   function handleTabChange(next: Tab) {
     setTab(next);
-    setVaultActionMsg(""); // a result from the other tab would be stale here
     if (next === "provider") void refreshProviderVaults();
   }
 
@@ -644,7 +662,7 @@ function DashboardInner() {
               graceBlocks={graceBlocks}
               lastPaymentBlock={premiumPaymentBlock}
               actionBusy={actionBusy}
-              actionMessage={vaultActionMsg}
+              actionNote={vaultActionMsg}
               onConnect={open}
               onTopUp={(v, amount) => void handleTopUp(v, amount)}
               onWithdraw={(v, amount) => void handleWithdraw(v, amount)}
@@ -660,7 +678,7 @@ function DashboardInner() {
             onFilterAddrChange={setProviderFilterAddr}
             scanning={scanning}
             onScan={() => void refreshProviderVaults()}
-            actionMessage={vaultActionMsg}
+            scanNote={scanNote}
             onConnect={open}
           />
         )}

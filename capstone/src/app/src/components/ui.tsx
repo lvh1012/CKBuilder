@@ -191,8 +191,12 @@ export function TxLink({ hash, suffix = "" }: { hash: string; suffix?: string })
   );
 }
 
-/** Handlers write plain strings and every failure message contains "failed". */
-export function ActionMessage({ message }: { message: string }) {
-  if (!message) return null;
-  return <Alert tone={/failed/i.test(message) ? "danger" : "info"}>{message}</Alert>;
+/** Outcome of a vault action; the handler that produced it decides the tone. */
+export interface ActionNote {
+  tone: "info" | "danger";
+  text: string;
+}
+
+export function ActionMessage({ note }: { note: ActionNote | null }) {
+  return note && <Alert tone={note.tone}>{note.text}</Alert>;
 }

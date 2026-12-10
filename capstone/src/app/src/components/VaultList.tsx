@@ -1,5 +1,5 @@
 import type { VaultCellInfo } from "@autopay/sdk";
-import { ActionMessage, Alert, Icon } from "./ui";
+import { ActionMessage, type ActionNote, Alert, Icon } from "./ui";
 import { VaultCard } from "./VaultCard";
 
 interface VaultListProps {
@@ -9,7 +9,7 @@ interface VaultListProps {
   graceBlocks: bigint;
   lastPaymentBlock: bigint | null;
   actionBusy: boolean;
-  actionMessage: string;
+  actionNote: ActionNote | null;
   onConnect: () => void;
   onTopUp: (v: VaultCellInfo, amount: string) => void;
   onWithdraw: (v: VaultCellInfo, amount: string) => void;
@@ -24,7 +24,7 @@ export function VaultList({
   graceBlocks,
   lastPaymentBlock,
   actionBusy,
-  actionMessage,
+  actionNote,
   onConnect,
   onTopUp,
   onWithdraw,
@@ -48,7 +48,7 @@ export function VaultList({
             Waiting for wallet signature and on-chain confirmation…
           </Alert>
         )}
-        <ActionMessage message={actionMessage} />
+        <ActionMessage note={actionNote} />
 
         {vaults.length === 0 ? (
           <div className="empty">

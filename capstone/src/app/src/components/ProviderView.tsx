@@ -1,7 +1,7 @@
 import { useMemo } from "react";
-import { VAULT_CKB_RESERVE_SHANNONS, type VaultCellInfo } from "@autopay/sdk";
-import { formatAmount, formatCkb, shortHex, tryDecodePeriod, vaultBalance } from "../lib/format";
-import { ActionMessage, Badge, Icon, Spinner, TxLink } from "./ui";
+import type { VaultCellInfo } from "@autopay/sdk";
+import { formatAmount, formatCkb, shortHex, vaultStatus } from "../lib/format";
+import { ActionMessage, type ActionNote, Badge, Icon, Spinner, TxLink } from "./ui";
 
 interface ProviderViewProps {
   connected: boolean;
@@ -11,7 +11,7 @@ interface ProviderViewProps {
   onFilterAddrChange: (value: string) => void;
   scanning: boolean;
   onScan: () => void;
-  actionMessage: string;
+  scanNote: ActionNote | null;
   onConnect: () => void;
 }
 
@@ -24,9 +24,14 @@ export function ProviderView({
   onFilterAddrChange,
   scanning,
   onScan,
-  actionMessage,
+  scanNote,
   onConnect,
 }: ProviderViewProps) {
+  const rows = useMemo(
+    () => vaults.map((v) => ({ v, ...vaultStatus(v, tipBlock) })),
+    [vaults, tipBlock],
+  );
+
   const summary = useMemo(() => {
     let totalCkbLocked = 0n;
     let ckbRecurringPerPeriod = 0n;
@@ -35,31 +40,15 @@ export function ProviderView({
     let dueCount = 0;
     let depletedCount = 0;
 
-    for (const v of vaults) {
-      const period = tryDecodePeriod(v.config.periodSince);
-      if (period !== null && tipBlock >= v.blockNumber + period - 3n) {
-        dueCount += 1;
-      }
-
-      if (v.cell.cellOutput.type == null) {
-        totalCkbLocked += v.cell.cellOutput.capacity;
-        const free =
-          v.cell.cellOutput.capacity > VAULT_CKB_RESERVE_SHANNONS
-            ? v.cell.cellOutput.capacity - VAULT_CKB_RESERVE_SHANNONS
-            : 0n;
-        if (free < v.config.amount) {
-          depletedCount += 1;
-        } else {
-          ckbRecurringPerPeriod += v.config.amount;
-        }
+    for (const { v, isCkb, balance, isDue, isDepleted } of rows) {
+      if (isDue) dueCount += 1;
+      if (isDepleted) depletedCount += 1;
+      if (isCkb) {
+        totalCkbLocked += balance;
+        if (!isDepleted) ckbRecurringPerPeriod += v.config.amount;
       } else {
-        const bal = vaultBalance(v);
-        totalXudtLocked += bal;
-        if (bal < v.config.amount) {
-          depletedCount += 1;
-        } else {
-          xudtRecurringPerPeriod += v.config.amount;
-        }
+        totalXudtLocked += balance;
+        if (!isDepleted) xudtRecurringPerPeriod += v.config.amount;
       }
     }
 
@@ -71,7 +60,7 @@ export function ProviderView({
       dueCount,
       depletedCount,
     };
-  }, [vaults, tipBlock]);
+  }, [rows]);
 
   return (
     <>
@@ -121,7 +110,7 @@ export function ProviderView({
               Defaults to the fetched offer&apos;s provider, or your connected wallet.
             </span>
           </form>
-          <ActionMessage message={actionMessage} />
+          <ActionMessage note={scanNote} />
         </div>
       </section>
 
@@ -192,15 +181,8 @@ export function ProviderView({
                 </tr>
               </thead>
               <tbody>
-                {vaults.map((v) => {
+                {rows.map(({ v, isCkb, period, balance: bal, isDue, isDepleted }) => {
                   const key = `${v.cell.outPoint.txHash}:${v.cell.outPoint.index.toString()}`;
-                  const isCkb = v.cell.cellOutput.type == null;
-                  const period = tryDecodePeriod(v.config.periodSince);
-                  const isDue = period !== null && tipBlock >= v.blockNumber + period - 3n;
-                  const bal = vaultBalance(v);
-                  const isDepleted = isCkb
-                    ? bal < VAULT_CKB_RESERVE_SHANNONS + v.config.amount
-                    : bal < v.config.amount;
 
                   return (
                     <tr key={key}>

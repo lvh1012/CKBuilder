@@ -26,28 +26,25 @@ export function VaultCard({
   onCancel,
 }: VaultCardProps) {
   const inputId = useId();
-    const isCkb = v.cell.cellOutput.type == null;
-    const period = tryDecodePeriod(v.config.periodSince);
-    const nextChargeBlock = period !== null ? v.blockNumber + period : null;
-    const blocksLeft =
-      nextChargeBlock !== null && nextChargeBlock > tipBlock
-        ? nextChargeBlock - tipBlock
-        : 0n;
-    const elapsedPct =
-      period !== null && period > 0n
-        ? Number(((period - (blocksLeft < period ? blocksLeft : period)) * 100n) / period)
-        : 0;
+  const isCkb = v.cell.cellOutput.type == null;
+  const period = tryDecodePeriod(v.config.periodSince);
+  const nextChargeBlock = period !== null ? v.blockNumber + period : null;
+  const blocksLeft =
+    nextChargeBlock !== null && nextChargeBlock > tipBlock ? nextChargeBlock - tipBlock : 0n;
+  const elapsedPct =
+    period !== null && period > 0n
+      ? Number(((period - (blocksLeft < period ? blocksLeft : period)) * 100n) / period)
+      : 0;
 
-    const bal = vaultBalance(v);
-    const charges = computePayableCharges({
-      mode: isCkb ? "ckb" : "xudt",
-      depositAmount: bal,
-      amount: v.config.amount,
-    });
+  const bal = vaultBalance(v);
+  const charges = computePayableCharges({
+    mode: isCkb ? "ckb" : "xudt",
+    depositAmount: bal,
+    amount: v.config.amount,
+  });
 
-    const refBp = lastPaymentBlock ?? v.blockNumber;
-    const gapBlocks =
-      tipBlock > refBp + graceBlocks ? tipBlock - refBp - graceBlocks : 0n;
+  const refBp = lastPaymentBlock ?? v.blockNumber;
+  const gapBlocks = tipBlock > refBp + graceBlocks ? tipBlock - refBp - graceBlocks : 0n;
   const [amount, setAmount] = useState(isCkb ? "61" : "100");
   const [confirming, setConfirming] = useState(false);
 

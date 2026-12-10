@@ -1,5 +1,14 @@
 import { ccc } from "@ckb-ccc/connector-react";
-import { SHANNONS_PER_CKB, decodePeriodSince, type VaultCellInfo } from "@autopay/sdk";
+import {
+  SHANNONS_PER_CKB,
+  VAULT_CKB_RESERVE_SHANNONS,
+  decodePeriodSince,
+  type VaultCellInfo,
+} from "@autopay/sdk";
+
+// The mempool accepts a time-locked charge from tip = base + N - 3 (expected commit block is
+// tip + 1 + ProposalWindow(2, 10).closest()), so a keeper may collect that many blocks early.
+const COLLECTION_LEAD_BLOCKS = 3n;
 
 export function formatCkb(shannons: bigint): string {
   const whole = shannons / SHANNONS_PER_CKB;
@@ -25,6 +34,21 @@ export function vaultBalance(v: VaultCellInfo): bigint {
   const bytes = ccc.bytesFrom(v.cell.outputData);
   // xUDT amount is a little-endian u128 at the start of cell data.
   return bytes.length >= 16 ? ccc.numFromBytes(bytes.slice(0, 16)) : 0n;
+}
+
+/** Provider-side billing state; the summary cards and the table rows must agree, so both read this. */
+export function vaultStatus(v: VaultCellInfo, tipBlock: bigint) {
+  const isCkb = v.cell.cellOutput.type == null;
+  const period = tryDecodePeriod(v.config.periodSince);
+  const balance = vaultBalance(v);
+  return {
+    isCkb,
+    period,
+    balance,
+    isDue: period !== null && tipBlock >= v.blockNumber + period - COLLECTION_LEAD_BLOCKS,
+    // CKB vaults keep a fixed reserve that can never be charged.
+    isDepleted: balance < (isCkb ? VAULT_CKB_RESERVE_SHANNONS : 0n) + v.config.amount,
+  };
 }
 
 export function tryDecodePeriod(periodSince: bigint): bigint | null {

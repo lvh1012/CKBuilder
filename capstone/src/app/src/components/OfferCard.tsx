@@ -1,5 +1,5 @@
 import { ccc } from "@ckb-ccc/connector-react";
-import { TESTNET_VAULT_DEPLOYMENT } from "@autopay/sdk";
+import { TESTNET_VAULT_DEPLOYMENT, VAULT_CKB_RESERVE_SHANNONS } from "@autopay/sdk";
 import { estimateMinutes, formatCkb, shortHex } from "../lib/format";
 import type { ParsedOfferState } from "../lib/offer";
 import { Alert, Badge, CopyButton, Icon, Spinner, TxLink } from "./ui";
@@ -195,8 +195,10 @@ export function OfferCard({
                 <dd>{parsedOffer.graceBlocks.toString()} blocks</dd>
                 <dt>Vault reserve</dt>
                 <dd>
-                  {sdkOffer.tokenType == null ? "129" : xudtVaultReserveCkb.toString()} CKB
-                  (reclaimed on cancel/close)
+                  {sdkOffer.tokenType == null
+                    ? formatCkb(VAULT_CKB_RESERVE_SHANNONS)
+                    : xudtVaultReserveCkb.toString()}{" "}
+                  CKB (reclaimed on cancel/close)
                 </dd>
                 <dt>Provider lock</dt>
                 <dd className="mono">
@@ -255,7 +257,7 @@ export function OfferCard({
               </div>
               <span id="deposit-hint" className="hint">
                 {sdkOffer.tokenType == null
-                  ? "Must be at least 129 CKB reserve + 1 charge. Period 1 is paid separately."
+                  ? `Must be at least ${formatCkb(VAULT_CKB_RESERVE_SHANNONS)} CKB reserve + 1 charge. Period 1 is paid separately.`
                   : "Base units; must cover at least 1 charge. Period 1 is paid separately."}
               </span>
             </div>
