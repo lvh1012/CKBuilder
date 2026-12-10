@@ -205,6 +205,8 @@ jobs:
       run:
         working-directory: capstone/src
     steps:
+      - uses: actions/checkout@v4
+
       - name: Check Keeper secrets
         id: guard
         env:
@@ -216,9 +218,6 @@ jobs:
             exit 0
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@v4
-        if: steps.guard.outputs.ready == 'true'
 
       - name: Setup pnpm
         if: steps.guard.outputs.ready == 'true'
