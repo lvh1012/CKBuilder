@@ -103,4 +103,16 @@ pub fn verify_and_dump_failed_tx(
 }
 
 #[cfg(test)]
+mod attacks_ckb;
+#[cfg(test)]
+mod attacks_close;
+#[cfg(test)]
+mod attacks_overflow_and_dos;
+#[cfg(test)]
+mod attacks_udt;
+#[cfg(test)]
+mod harness;
+#[cfg(test)]
+mod misconfigured;
+#[cfg(test)]
 mod tests;

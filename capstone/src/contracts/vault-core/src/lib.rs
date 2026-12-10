@@ -137,9 +137,12 @@ pub struct CloseUdtInput {
     pub owner_refund_tokens: u128,
 }
 
-/// Decode an 88-byte Molecule-encoded `VaultConfig` from `lock.args`.
+/// Decode an 88-byte Molecule-encoded `VaultConfig` from `lock.args` with zero heap allocation.
 pub fn decode_vault_config(args: &[u8]) -> Result<VaultConfig, Error> {
-    let reader = VaultConfigReader::from_slice(args).map_err(|_| Error::BadArgs)?;
+    if args.len() != VAULT_CONFIG_SIZE {
+        return Err(Error::BadArgs);
+    }
+    let reader = VaultConfigReader::new_unchecked(args);
     let mut provider_lock_hash = [0u8; 32];
     provider_lock_hash.copy_from_slice(reader.provider_lock_hash().raw_data());
     let mut owner_lock_hash = [0u8; 32];
@@ -175,6 +178,26 @@ pub fn extract_script_code_hash(header: &[u8; 48], total_len: usize) -> Result<[
     let mut code_hash = [0u8; 32];
     code_hash.copy_from_slice(&header[16..48]);
     Ok(code_hash)
+}
+
+/// Decode the executing vault's `code_hash` and 88-byte `VaultConfig` directly
+/// from a 141-byte stack buffer returned by `syscalls::load_script`, with zero
+/// heap allocation (§4.5.3).
+///
+/// Validates the standard Molecule `Script` table header (`total_size == 141`,
+/// offsets `16 / 48 / 49`) via [`extract_script_code_hash`], checks that the
+/// `args` FixVec length prefix at `[49..53]` equals [`VAULT_CONFIG_SIZE`] (`88`),
+/// and decodes `[53..141]` via [`decode_vault_config`].
+pub fn decode_vault_script_141(buf: &[u8; 141]) -> Result<([u8; 32], VaultConfig), Error> {
+    let mut header = [0u8; 48];
+    header.copy_from_slice(&buf[0..48]);
+    let self_code_hash = extract_script_code_hash(&header, 141)?;
+    let args_len = u32::from_le_bytes([buf[49], buf[50], buf[51], buf[52]]);
+    if args_len != VAULT_CONFIG_SIZE as u32 {
+        return Err(Error::BadScriptLayout);
+    }
+    let config = decode_vault_config(&buf[53..141])?;
+    Ok((self_code_hash, config))
 }
 
 /// Return `true` if `code_hash` matches the current binary's `code_hash` or any

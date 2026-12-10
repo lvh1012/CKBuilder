@@ -2,8 +2,8 @@ use vault_core::{
     CloseCkbInput, CloseUdtInput, CollectCkbInput, CollectUdtInput, Error, UdtDataRead,
     VAULT_CONFIG_SIZE, VaultConfig, VaultMode, check_close_ckb, check_close_udt, check_collect_ckb,
     check_collect_udt, check_since_and_amount, checked_add_u128, counts_for_udt_close_ckb_refund,
-    decode_vault_config, extract_script_code_hash, is_clean_plain_ckb_cell, is_clean_udt_cell,
-    is_vault_code, parse_u128_le, resolve_mode,
+    decode_vault_config, decode_vault_script_141, extract_script_code_hash,
+    is_clean_plain_ckb_cell, is_clean_udt_cell, is_vault_code, parse_u128_le, resolve_mode,
 };
 
 const CKB: u64 = 100_000_000;
@@ -1287,4 +1287,105 @@ fn malformed_data_udt_vault_with_sufficient_balance_is_owner_only() {
         owner_refund_tokens: 10 * TWENTY_TOKENS_18D,
     };
     assert_eq!(check_close_udt(&close_ctx), Err(Error::BalanceSufficient));
+}
+
+// =============================================================================
+// 15. decode_vault_script_141 (one test per condition)
+// =============================================================================
+
+#[allow(clippy::too_many_arguments)]
+fn build_vault_script_141(
+    total_size: u32,
+    off0: u32,
+    off1: u32,
+    off2: u32,
+    code_hash: [u8; 32],
+    hash_type: u8,
+    args_len: u32,
+    args: [u8; 88],
+) -> [u8; 141] {
+    let mut buf = [0u8; 141];
+    buf[0..4].copy_from_slice(&total_size.to_le_bytes());
+    buf[4..8].copy_from_slice(&off0.to_le_bytes());
+    buf[8..12].copy_from_slice(&off1.to_le_bytes());
+    buf[12..16].copy_from_slice(&off2.to_le_bytes());
+    buf[16..48].copy_from_slice(&code_hash);
+    buf[48] = hash_type;
+    buf[49..53].copy_from_slice(&args_len.to_le_bytes());
+    buf[53..141].copy_from_slice(&args);
+    buf
+}
+
+fn valid_vault_script_141_parts() -> ([u8; 32], VaultConfig, [u8; 141]) {
+    let code_hash: [u8; 32] = core::array::from_fn(|i| (i as u8) + 0x30);
+    let provider: [u8; 32] = core::array::from_fn(|i| (i as u8) + 0x01);
+    let owner: [u8; 32] = core::array::from_fn(|i| (i as u8) + 0x80);
+    let period_since = REL_BLOCK | 100;
+    let args = encode_vault_config_bytes(provider, owner, TWENTY_TOKENS_18D, period_since);
+    let buf = build_vault_script_141(141, 16, 48, 49, code_hash, 4, 88, args);
+    let cfg = VaultConfig {
+        provider_lock_hash: provider,
+        owner_lock_hash: owner,
+        amount: TWENTY_TOKENS_18D,
+        period_since,
+    };
+    (code_hash, cfg, buf)
+}
+
+#[test]
+fn decode_vault_script_141_valid_round_trip_with_amount_above_u64_max() {
+    let (expected_code_hash, expected_cfg, buf) = valid_vault_script_141_parts();
+    let (code_hash, cfg) = decode_vault_script_141(&buf).expect("valid 141B Script");
+    assert_eq!(code_hash, expected_code_hash);
+    assert_eq!(cfg, expected_cfg);
+    assert!(cfg.amount > u128::from(u64::MAX));
+}
+
+#[test]
+fn decode_vault_script_141_rejects_total_size_too_small() {
+    let (_, _, mut buf) = valid_vault_script_141_parts();
+    buf[0..4].copy_from_slice(&140u32.to_le_bytes());
+    assert_eq!(decode_vault_script_141(&buf), Err(Error::BadScriptLayout));
+}
+
+#[test]
+fn decode_vault_script_141_rejects_total_size_too_large() {
+    let (_, _, mut buf) = valid_vault_script_141_parts();
+    buf[0..4].copy_from_slice(&142u32.to_le_bytes());
+    assert_eq!(decode_vault_script_141(&buf), Err(Error::BadScriptLayout));
+}
+
+#[test]
+fn decode_vault_script_141_rejects_wrong_off0() {
+    let (_, _, mut buf) = valid_vault_script_141_parts();
+    buf[4..8].copy_from_slice(&17u32.to_le_bytes());
+    assert_eq!(decode_vault_script_141(&buf), Err(Error::BadScriptLayout));
+}
+
+#[test]
+fn decode_vault_script_141_rejects_wrong_off1() {
+    let (_, _, mut buf) = valid_vault_script_141_parts();
+    buf[8..12].copy_from_slice(&47u32.to_le_bytes());
+    assert_eq!(decode_vault_script_141(&buf), Err(Error::BadScriptLayout));
+}
+
+#[test]
+fn decode_vault_script_141_rejects_wrong_off2() {
+    let (_, _, mut buf) = valid_vault_script_141_parts();
+    buf[12..16].copy_from_slice(&50u32.to_le_bytes());
+    assert_eq!(decode_vault_script_141(&buf), Err(Error::BadScriptLayout));
+}
+
+#[test]
+fn decode_vault_script_141_rejects_args_len_87() {
+    let (_, _, mut buf) = valid_vault_script_141_parts();
+    buf[49..53].copy_from_slice(&87u32.to_le_bytes());
+    assert_eq!(decode_vault_script_141(&buf), Err(Error::BadScriptLayout));
+}
+
+#[test]
+fn decode_vault_script_141_rejects_args_len_89() {
+    let (_, _, mut buf) = valid_vault_script_141_parts();
+    buf[49..53].copy_from_slice(&89u32.to_le_bytes());
+    assert_eq!(decode_vault_script_141(&buf), Err(Error::BadScriptLayout));
 }

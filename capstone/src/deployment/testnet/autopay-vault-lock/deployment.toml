@@ -1,0 +1,11 @@
+[[cells]]
+name = "autopay-vault-lock"
+enable_type_id = false
+
+  [cells.location]
+  file = "/home/antigravity/lvh1012/CKBuilder/capstone/src/build/release/autopay-vault-lock"
+
+[lock]
+code_hash = "0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8"
+args = "0x96ac303fbd444c4f4502b90cc66a4fe3839259cd"
+hash_type = "type"

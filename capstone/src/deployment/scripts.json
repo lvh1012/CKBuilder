@@ -1,0 +1,21 @@
+{
+  "devnet": {},
+  "testnet": {
+    "autopay-vault-lock": {
+      "codeHash": "0xdb1bfe434659ef18b6d923d83b33e6fb59e29b7453403113664fe229b1c4511e",
+      "hashType": "data2",
+      "cellDeps": [
+        {
+          "cellDep": {
+            "outPoint": {
+              "txHash": "0xab0f1d378a29a2206c6ec4742f12a588f42d7998426b404c7a2204d5c240813b",
+              "index": 0
+            },
+            "depType": "code"
+          }
+        }
+      ]
+    }
+  },
+  "mainnet": {}
+}
