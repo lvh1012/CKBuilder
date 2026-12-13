@@ -1,0 +1,21 @@
+{
+  "devnet": {},
+  "testnet": {
+    "simple-udt": {
+      "codeHash": "0xaea591e63429a49bc4c2f4cb9d80d10b5822e815be11e668cfb80b2394c2e3a6",
+      "hashType": "type",
+      "cellDeps": [
+        {
+          "cellDep": {
+            "outPoint": {
+              "txHash": "0x90b9d3a65f120d1d9c91b3cff1ffd0e7e6bfbdec12536197af6c1a7f96b24ff1",
+              "index": 0
+            },
+            "depType": "code"
+          }
+        }
+      ]
+    }
+  },
+  "mainnet": {}
+}
