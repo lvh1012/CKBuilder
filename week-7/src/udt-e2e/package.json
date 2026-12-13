@@ -1,0 +1,31 @@
+{
+  "name": "udt-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Week 7: call a Type-ID-deployed simple-udt Script from a CCC frontend (mint, transfer) and a Nervos DAO script",
+  "scripts": {
+    "start": "parcel index.html",
+    "start:testnet": "cross-env NETWORK=testnet parcel index.html",
+    "build": "parcel build index.html --dist-dir dist --public-url ./",
+    "lint": "tsc --noEmit",
+    "test": "tsx --test scripts/*.test.ts",
+    "udt": "tsx scripts/udt-cli.ts",
+    "dao": "tsx scripts/dao-cli.ts"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@ckb-ccc/core": "1.25.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.12.11",
+    "@types/react": "^18.0.25",
+    "@types/react-dom": "^18.0.9",
+    "cross-env": "^7.0.3",
+    "parcel": "^2.15.4",
+    "process": "^0.11.10",
+    "tsx": "^4.20.0",
+    "typescript": "^5.6.0"
+  }
+}
