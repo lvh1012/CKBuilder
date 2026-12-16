@@ -259,8 +259,8 @@ importers:
         specifier: 1.24.0
         version: 1.24.0(typescript@5.9.3)
       '@ckb-ccc/shell':
-        specifier: 1.4.0
-        version: 1.4.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(typescript@5.9.3)
+        specifier: 1.4.1
+        version: 1.4.1(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(typescript@5.9.3)
     devDependencies:
       '@types/node':
         specifier: ^22.15.0
@@ -481,8 +481,14 @@ packages:
   '@ckb-ccc/core@1.24.0':
     resolution: {integrity: sha512-ZVu8uqzi0GmguTmZl6QaH1HFI7771IypKORzQyZ47pBUJTasUvxRM0eh/51K2xJ9of28trj8LeJxKEjMRLZZbw==}
 
+  '@ckb-ccc/core@1.25.0':
+    resolution: {integrity: sha512-pimIcXZHV0su4jNtaVhNJ1N2kDkPm4fezf/iyG2PHYM7lUcx+pW47ej76ujH6dY1iwryzED3b0xtjKjgcQIavA==}
+
   '@ckb-ccc/did-ckb@0.2.17':
     resolution: {integrity: sha512-2VnuTsLqyejtuYwrletYX1X1L57EyVSwbU+eY2FOIzYJfl16X5JgOcap6PY9urgesG9DSzICpstjhtMCaW3mJQ==}
+
+  '@ckb-ccc/did-ckb@0.2.18':
+    resolution: {integrity: sha512-XQy3CK/2hhHC4qWIa5xy55xxdff/qVMDh2qGtjz78jI7lC1FGIN4XzDcUrHOGla/OxCWndXLtweHhekpb0IHJw==}
 
   '@ckb-ccc/eip6963@1.1.17':
     resolution: {integrity: sha512-w1s4NEWuGcjt8E/8BR7Cn9QQB5cYVri6ucaKbekqXrnz7zmTPXgND4g+/KOtvSUe4cESJUTHrFrDtphMT9yePQ==}
@@ -496,6 +502,9 @@ packages:
   '@ckb-ccc/molecule@0.2.0':
     resolution: {integrity: sha512-4KA2byUHTMQ9nIqRDem7QQjm/L2UerCFo0QqeFPGgdevllAfNGNaISt611RjpIRWeG0tKm1/IbmB6I51B7Px4Q==}
 
+  '@ckb-ccc/molecule@0.2.1':
+    resolution: {integrity: sha512-fj6gvO+QGcIJRoBwBLgDXi9kZnvAOZn4a6lK/m0LNDK5NabpE+JucqLl/N7EsqN/rk8gfhNGUXr/CNpLywdegA==}
+
   '@ckb-ccc/nip07@1.1.17':
     resolution: {integrity: sha512-NjRPcKYs83jsW4GEMEx2wWQP86hkaPEQz4ZDzmzya6vM6Tc+cHSRgGJjElsS97KUU+wEXsMxgCW+os52CI6gzA==}
 
@@ -508,17 +517,32 @@ packages:
   '@ckb-ccc/shell@1.4.0':
     resolution: {integrity: sha512-56TUyhVy0CfNEklgG3JQZHSnknr4GUyw85JnGRVFoasjG8TKnECUndcnhGvxUWBIDTIkO7/dYL4zUf9iAh8AfA==}
 
+  '@ckb-ccc/shell@1.4.1':
+    resolution: {integrity: sha512-jN6PVPvufImk3RD15fk7aSZYkyGg7GcWCioSNmpiZ4ryDmiSMkWc8MHOYjGIAwAX9cUwMJ2BYBufmIs5GI7wRw==}
+
   '@ckb-ccc/spore@1.6.17':
     resolution: {integrity: sha512-lJznr2l8PNCT+AJ8F4UBMenG5r3ODgSoSlKvOF0k+NsBAl91IYmEHvtb8S5edmHpPWme1wEq1mqoPKYyEX6ahA==}
+
+  '@ckb-ccc/spore@1.6.18':
+    resolution: {integrity: sha512-sI8o/QkyqUJSeJe8gqp6aXV+Mndeq5sGOB0fbLcA16ak7LkVL1vLkmSeYvVJJ3jrcmsIUnk0fnGM8wt57uptew==}
 
   '@ckb-ccc/ssri@0.4.7':
     resolution: {integrity: sha512-aEbb6aI68qZz5ZcJt1IJFRPLUrRIrfXMgS00SXfmqWp5z6qRp3oozgmEdhV9C0QliFDn6UUT06mVFhpmklQ1Pw==}
 
+  '@ckb-ccc/ssri@0.4.8':
+    resolution: {integrity: sha512-ITACyahsWtJffcAkibgGQh9E6wnPB4Up/2uHu7f1/P3+hph6f+gTOBo/XZKXJ+P9IYPHtIlTYQrHV+6330LYUg==}
+
   '@ckb-ccc/type-id@0.1.17':
     resolution: {integrity: sha512-aNpL8HoZlacFKnKKct710Jhild/BKHbr9DRwRmCix8Cl8MxNTmpHuPD1AWBwDe/W1LGOkb2Ixz+lspZuhqiFjg==}
 
+  '@ckb-ccc/type-id@0.1.18':
+    resolution: {integrity: sha512-GmpIj+eJ1Utj9fsGOLyAv+yTqPsHRlb7FvMz3+RDurIgde6QqKN/bXu8+kG1UiEGPsdVEv9Odcx4ScnxxPpS/g==}
+
   '@ckb-ccc/udt@0.2.17':
     resolution: {integrity: sha512-s3QOvDx6QsodJmlrX2klEtL5YixQOxhBEs+09jWK+MxyqqD16o30cSdH7J5UKhrstS4FYigxzOvD72hZhAcOoQ==}
+
+  '@ckb-ccc/udt@0.2.18':
+    resolution: {integrity: sha512-OK2ucK9VYVZmrNifLrpUphW31hYbxaSPx9Yp7f55ZdYtYCmVfnDh0JrEAtTpnWNbAWIUGoMFiXAzkeZPh8Ltrg==}
 
   '@ckb-ccc/uni-sat@1.2.8':
     resolution: {integrity: sha512-Wy/Ns4RdKoJLGU6ASQwKBpupmxzievns59iJ0DZBkh1OlVzhLWub8xDlJNOLaetKyyl2ht5yOd0ZPNhZeWXdhw==}
@@ -856,6 +880,9 @@ packages:
 
   '@ipld/dag-cbor@10.0.2':
     resolution: {integrity: sha512-1eCD4YMTlkx5i36oQUmeAojLS/wu+XCd1Gs31BA0afk0TaVkhnyMofIAT/pi0wV3HS3/G7QSN/1NibhiksMyZQ==}
+
+  '@ipld/dag-cbor@11.0.0':
+    resolution: {integrity: sha512-acQ7PkMIvGvEiMr+Fksl1sLgJKXrTiaKWAEmH1OJZKXwPGttuX5W1evOmH89jyF57yzE7/UqGM/pT05bB3348w==}
 
   '@istanbuljs/load-nyc-config@1.1.0':
     resolution: {integrity: sha512-VjeHSlIzpv/NyD3N0YuHfXOPDIixcA1q2ZV98wsMqcYlPmv2n3Yb2lYP9XMElnaFVXg5A7YLTeLu6V84uQDjmQ==}
@@ -3053,11 +3080,43 @@ snapshots:
       - utf-8-validate
       - zod
 
+  '@ckb-ccc/core@1.25.0(typescript@5.9.3)':
+    dependencies:
+      '@joyid/ckb': 1.1.4(typescript@5.9.3)
+      '@noble/ciphers': 2.5.0
+      '@noble/curves': 2.5.0
+      '@noble/hashes': 2.5.0
+      bech32: 2.0.0
+      bs58check: 4.0.0
+      ethers: 6.17.0
+      isomorphic-ws: 5.0.0(ws@8.23.1)
+      uint8array-extras: 1.6.0
+      ws: 8.23.1
+    transitivePeerDependencies:
+      - bufferutil
+      - encoding
+      - typescript
+      - utf-8-validate
+      - zod
+
   '@ckb-ccc/did-ckb@0.2.17(typescript@5.9.3)':
     dependencies:
       '@ckb-ccc/core': 1.24.0(typescript@5.9.3)
       '@ckb-ccc/type-id': 0.1.17(typescript@5.9.3)
       '@ipld/dag-cbor': 10.0.2
+      '@noble/curves': 2.5.0
+    transitivePeerDependencies:
+      - bufferutil
+      - encoding
+      - typescript
+      - utf-8-validate
+      - zod
+
+  '@ckb-ccc/did-ckb@0.2.18(typescript@5.9.3)':
+    dependencies:
+      '@ckb-ccc/core': 1.25.0(typescript@5.9.3)
+      '@ckb-ccc/type-id': 0.1.18(typescript@5.9.3)
+      '@ipld/dag-cbor': 11.0.0
       '@noble/curves': 2.5.0
     transitivePeerDependencies:
       - bufferutil
@@ -3107,6 +3166,16 @@ snapshots:
   '@ckb-ccc/molecule@0.2.0(typescript@5.9.3)':
     dependencies:
       '@ckb-ccc/core': 1.24.0(typescript@5.9.3)
+    transitivePeerDependencies:
+      - bufferutil
+      - encoding
+      - typescript
+      - utf-8-validate
+      - zod
+
+  '@ckb-ccc/molecule@0.2.1(typescript@5.9.3)':
+    dependencies:
+      '@ckb-ccc/core': 1.25.0(typescript@5.9.3)
     transitivePeerDependencies:
       - bufferutil
       - encoding
@@ -3164,9 +3233,40 @@ snapshots:
       - utf-8-validate
       - zod
 
+  '@ckb-ccc/shell@1.4.1(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(typescript@5.9.3)':
+    dependencies:
+      '@ckb-ccc/core': 1.25.0(typescript@5.9.3)
+      '@ckb-ccc/did-ckb': 0.2.18(typescript@5.9.3)
+      '@ckb-ccc/molecule': 0.2.1(typescript@5.9.3)
+      '@ckb-ccc/spore': 1.6.18(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(typescript@5.9.3)
+      '@ckb-ccc/ssri': 0.4.8(typescript@5.9.3)
+      '@ckb-ccc/type-id': 0.1.18(typescript@5.9.3)
+      '@ckb-ccc/udt': 0.2.18(typescript@5.9.3)
+    transitivePeerDependencies:
+      - bufferutil
+      - debug
+      - encoding
+      - supports-color
+      - typescript
+      - utf-8-validate
+      - zod
+
   '@ckb-ccc/spore@1.6.17(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(typescript@5.9.3)':
     dependencies:
       '@ckb-ccc/core': 1.24.0(typescript@5.9.3)
+      axios: 1.22.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
+    transitivePeerDependencies:
+      - bufferutil
+      - debug
+      - encoding
+      - supports-color
+      - typescript
+      - utf-8-validate
+      - zod
+
+  '@ckb-ccc/spore@1.6.18(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(typescript@5.9.3)':
+    dependencies:
+      '@ckb-ccc/core': 1.25.0(typescript@5.9.3)
       axios: 1.22.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
     transitivePeerDependencies:
       - bufferutil
@@ -3187,9 +3287,29 @@ snapshots:
       - utf-8-validate
       - zod
 
+  '@ckb-ccc/ssri@0.4.8(typescript@5.9.3)':
+    dependencies:
+      '@ckb-ccc/core': 1.25.0(typescript@5.9.3)
+    transitivePeerDependencies:
+      - bufferutil
+      - encoding
+      - typescript
+      - utf-8-validate
+      - zod
+
   '@ckb-ccc/type-id@0.1.17(typescript@5.9.3)':
     dependencies:
       '@ckb-ccc/core': 1.24.0(typescript@5.9.3)
+    transitivePeerDependencies:
+      - bufferutil
+      - encoding
+      - typescript
+      - utf-8-validate
+      - zod
+
+  '@ckb-ccc/type-id@0.1.18(typescript@5.9.3)':
+    dependencies:
+      '@ckb-ccc/core': 1.25.0(typescript@5.9.3)
     transitivePeerDependencies:
       - bufferutil
       - encoding
@@ -3201,6 +3321,17 @@ snapshots:
     dependencies:
       '@ckb-ccc/core': 1.24.0(typescript@5.9.3)
       '@ckb-ccc/ssri': 0.4.7(typescript@5.9.3)
+    transitivePeerDependencies:
+      - bufferutil
+      - encoding
+      - typescript
+      - utf-8-validate
+      - zod
+
+  '@ckb-ccc/udt@0.2.18(typescript@5.9.3)':
+    dependencies:
+      '@ckb-ccc/core': 1.25.0(typescript@5.9.3)
+      '@ckb-ccc/ssri': 0.4.8(typescript@5.9.3)
     transitivePeerDependencies:
       - bufferutil
       - encoding
@@ -3438,6 +3569,11 @@ snapshots:
   '@ipld/dag-cbor@10.0.2':
     dependencies:
       cborg: 6.2.1
+      multiformats: 14.0.8
+
+  '@ipld/dag-cbor@11.0.0':
+    dependencies:
+      cborg: 7.0.0
       multiformats: 14.0.8
 
   '@istanbuljs/load-nyc-config@1.1.0':
