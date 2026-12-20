@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+  <rect width="200" height="200" fill="#0b1020"/>
+  <rect x="20" y="20" width="160" height="160" rx="16" fill="none" stroke="#3cc8a0" stroke-width="6"/>
+  <g fill="#3cc8a0">
+    <rect x="50" y="50" width="30" height="30"/><rect x="85" y="50" width="30" height="30"/>
+    <rect x="120" y="50" width="30" height="30"/><rect x="50" y="85" width="30" height="30"/>
+    <rect x="120" y="85" width="30" height="30"/><rect x="50" y="120" width="30" height="30"/>
+    <rect x="85" y="120" width="30" height="30"/><rect x="120" y="120" width="30" height="30"/>
+  </g>
+  <text x="100" y="172" font-family="monospace" font-size="14" text-anchor="middle" fill="#ffffff">CKBuilder W8</text>
+</svg>
