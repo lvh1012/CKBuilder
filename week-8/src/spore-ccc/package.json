@@ -1,0 +1,21 @@
+{
+  "name": "spore-ccc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Week 8: Spore (on-chain digital objects) with CCC instead of Lumos: cluster, mint, decode by hand, transfer, melt",
+  "scripts": {
+    "lint": "tsc --noEmit",
+    "test": "tsx --test scripts/*.test.ts",
+    "spore": "tsx scripts/spore-cli.ts"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@ckb-ccc/core": "1.25.1",
+    "@ckb-ccc/spore": "1.6.19"
+  },
+  "devDependencies": {
+    "@types/node": "^20.12.11",
+    "tsx": "^4.20.0",
+    "typescript": "^5.6.0"
+  }
+}
