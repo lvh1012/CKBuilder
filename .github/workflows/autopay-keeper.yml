@@ -28,7 +28,7 @@ jobs:
       run:
         working-directory: capstone/src
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check Keeper activation guard
         id: guard
@@ -50,13 +50,13 @@ jobs:
 
       - name: Setup pnpm
         if: steps.guard.outputs.ready == 'true'
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: "12.21.0"
 
       - name: Setup Node.js 22
         if: steps.guard.outputs.ready == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: pnpm
