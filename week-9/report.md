@@ -6,13 +6,6 @@ The Week 9 code was committed on 2026-12-09, ahead of schedule ([`d31971b`](http
 
 ## Completed
 
-- Docs:
-  - [What is Fiber Network?](https://www.fiber.world/docs)
-  - [SSRI: Script-Sourced Rich Information](https://talk.nervos.org/t/en-cn-script-sourced-rich-information-script/8256/2)
-  - [xUDT Script](https://docs.nervos.org/docs/ecosystem-scripts/xudt)
-  - [Ecosystem Scripts](https://docs.nervos.org/docs/ecosystem-scripts/introduction) and the [`time-lock` of ckb-proxy-locks](https://github.com/ckb-devrel/ckb-proxy-locks#time-lock)
-  - [RFC 0017: `since`](https://github.com/nervosnetwork/rfcs/blob/master/rfcs/0017-tx-valid-since/0017-tx-valid-since.md), [RFC 0014: cycle costs](https://github.com/nervosnetwork/rfcs/blob/master/rfcs/0014-vm-cycle-limits/0014-vm-cycle-limits.md)
-  - Prior art: [CadencePay](https://talk.nervos.org/t/11137)
 - Design:
   - [System Design](../capstone/src/Capstone%20System%20Design.en.md): architecture (§3.1) and cell design (§4)
   - [design.md](../capstone/src/docs/design.md): the flows (create, collect, cancel, top-up, close), threat model, decision-to-test map
@@ -24,9 +17,6 @@ The Week 9 code was committed on 2026-12-09, ahead of schedule ([`d31971b`](http
   - [sdk](../capstone/src/packages/sdk/): TypeScript codec for the config, 16 tests
   - `app/`, `keeper/`, `demo-api/`: empty TypeScript packages for Weeks 10–11
   - [CI](../.github/workflows/capstone-ci.yml) (schema drift, build, tests, clippy, format, mutation testing) and [Dependabot](../.github/dependabot.yml)
-- Open:
-  - TODO(me): Neon's answer on the Capstone scope (xUDT in the core, what to cut if Weeks 10–11 slip). I planned to have it by 2026-12-13 and it is not recorded yet.
-  - The stub is not on testnet, on purpose: the lock is deployed as immutable `data2` code, so only the complete one goes there.
 
 ## Key learnings
 
@@ -44,7 +34,6 @@ The Week 9 code was committed on 2026-12-09, ahead of schedule ([`d31971b`](http
 
 2. **A relative `since` is a minimum gap, not a calendar.**
    - Every collect creates a new vault cell, so the clock restarts when it is committed. A keeper that is three periods late gets one charge, not three.
-   - On an isolated `ckb 0.208.0` node with a relative block `since` of 10, the pool answered `Immature` at tip − base = 0…6, accepted at 7, and the transaction was committed at base + 10. The pool checks against the block a transaction could be committed in, so a keeper may send 3 blocks early.
 
 3. **Why not Fiber or an existing Script?**
    - **Fiber** moves repeated payments off-chain with signed updates exchanged between channel peers, so the payer's node takes part in each payment. That suits per-request micropayments. My case is a payer who is offline, so Fiber is not in the MVP.
@@ -61,11 +50,7 @@ The Week 9 code was committed on 2026-12-09, ahead of schedule ([`d31971b`](http
    - `cargo-mutants` turns `>=` into `<`, never into `>`, and it left `saturating_sub` and the data-length `match` arms alone, so the score does not prove cases such as "balance equals amount". Those rest on hand-written boundary tests.
    - A negative `since` test must put the same bad flags on `period_since` and on the input, or the flag comparison rejects first and hides the check under test.
 
-6. **The binary depends on the machine that builds it.**
-   - Panic locations embed the `CARGO_HOME` path. Same source: 22,576 B with `/opt/cargo`, 22,664 B with the `.cargo` in my home directory. CKB-VM charges for every loaded byte (RFC 0014), so the cycles move too.
-   - With `data2`, `code_hash` is the hash of the binary, so nobody can verify a deployed lock without knowing that path. The build should fix it (`--remap-path-prefix` or a Docker build).
-
-7. **Boundary cases from the review before the commit:**
+6. **Boundary cases from the review before the commit:**
    - Node's `Buffer.slice()` returns a view, not a copy. `.slice().buffer` handed `moleculec-es` the whole shared pool, and a 40-byte view of an 88-byte buffer passed the length check. The codec now copies the bytes.
    - Reading a `Script` header without the heap must check that its declared size equals the real length (at least 53 bytes).
    - A vault with junk data but enough balance can be neither collected nor closed by a third party; only the owner recovers it. The two modes must never overlap.
@@ -74,9 +59,7 @@ The Week 9 code was committed on 2026-12-09, ahead of schedule ([`d31971b`](http
 
 | # | Step | Command / action | Result | Evidence |
 |---|------|------------------|--------|----------|
-| 1 | Architecture | [System Design §3.1](https://github.com/lvh1012/CKBuilder/blob/d31971b/capstone/src/Capstone%20System%20Design.en.md#31-system-architecture-diagram) on GitHub | Client, provider services and CKB L1, each with its trust boundary | TODO(screenshot: arch-diagram.png) |
-| 2 | Transaction flows | [design.md §4](https://github.com/lvh1012/CKBuilder/blob/d31971b/capstone/src/docs/design.md#4-protocol-flows-mermaid-diagrams) | Create (§4.1), update (§4.2 collect), destroy (§4.5 close) | TODO(screenshot: flow-diagrams.png) |
-| 3 | CI is green | [Actions run 48349134831](https://github.com/lvh1012/CKBuilder/actions/runs/48349134831) | 2026-12-09, commit `d31971b`: both jobs succeeded | TODO(screenshot: ci-green.png) |
-| 4 | CI: tests and mutation testing | Log of the Rust job | Schema check passed; 4 + 139 tests passed; 86 mutants tested: 84 caught, 2 unviable | TODO(screenshot: ci-rust.png) |
-| 5 | `since` on a real node | [s1.cjs](../capstone/src/docs/spikes/s1.cjs) on an isolated `ckb 0.208.0` chain | `Immature` at tip − base = 0…6, accepted at 7, committed at base + 10 | TODO(screenshot: since-spike.png) |
-| 6 | The build path changes the binary | `make build` with `CARGO_HOME` remapped to `/opt/cargo`, then without | 22,576 B, then another size, with my `.cargo` path inside the binary | TODO(screenshot: build-paths.png) |
+| 1 | Architecture | Exported from the Mermaid source of [System Design §3.1](https://github.com/lvh1012/CKBuilder/blob/d31971b/capstone/src/Capstone%20System%20Design.en.md#31-system-architecture-diagram) | Client, provider services and CKB L1, each with its trust boundary | [arch-diagram.png](imgs/arch-diagram.png) |
+| 2 | Transaction flows | Exported from the Mermaid source of [design.md §4](https://github.com/lvh1012/CKBuilder/blob/d31971b/capstone/src/docs/design.md#4-protocol-flows-mermaid-diagrams) | Create; update (collect, top-up); destroy (cancel, close). The top-up diagram needed a syntax fix on 2026-12-27 | [create](imgs/flow-1-create.png), [collect](imgs/flow-2-collect.png), [cancel](imgs/flow-3-cancel.png), [top-up](imgs/flow-4-top-up.png), [close](imgs/flow-5-close.png) |
+| 3 | CI is green | [Actions run 48349134831](https://github.com/lvh1012/CKBuilder/actions/runs/48349134831) | 2026-12-09, commit `d31971b`: both jobs succeeded | [ci-green.png](imgs/ci-green.png) |
+| 4 | CI: tests and mutation testing | [Log of the Rust job](https://github.com/lvh1012/CKBuilder/actions/runs/48349134831/job/148464459311) | Every step passed. The log reports: schema check passed; 4 + 139 tests passed; 86 mutants tested: 84 caught, 2 unviable | [ci-rust.png](imgs/ci-rust.png) |
