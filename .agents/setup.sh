@@ -26,6 +26,28 @@ if ! rustup component list --installed | grep -q '^llvm-tools'; then
   rustup component add llvm-tools-preview
 fi
 
+# 2b. Capstone pinned Rust toolchain (capstone/src/rust-toolchain.toml)
+if [ -f "capstone/src/rust-toolchain.toml" ]; then
+  CAPSTONE_RUST_CHANNEL="$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' capstone/src/rust-toolchain.toml | head -n 1)"
+  if [ -n "$CAPSTONE_RUST_CHANNEL" ]; then
+    if ! rustup toolchain list | grep -q "^${CAPSTONE_RUST_CHANNEL}"; then
+      rustup toolchain install "$CAPSTONE_RUST_CHANNEL" \
+        --component rustfmt,clippy \
+        --target riscv64imac-unknown-none-elf
+    else
+      if ! rustup component list --toolchain "$CAPSTONE_RUST_CHANNEL" --installed | grep -q '^rustfmt'; then
+        rustup component add --toolchain "$CAPSTONE_RUST_CHANNEL" rustfmt
+      fi
+      if ! rustup component list --toolchain "$CAPSTONE_RUST_CHANNEL" --installed | grep -q '^clippy'; then
+        rustup component add --toolchain "$CAPSTONE_RUST_CHANNEL" clippy
+      fi
+      if ! rustup target list --toolchain "$CAPSTONE_RUST_CHANNEL" --installed | grep -qx 'riscv64imac-unknown-none-elf'; then
+        rustup target add --toolchain "$CAPSTONE_RUST_CHANNEL" riscv64imac-unknown-none-elf
+      fi
+    fi
+  fi
+fi
+
 # 3. Molecule compiler (Rust)
 if ! command -v moleculec >/dev/null 2>&1; then
   cargo install moleculec --version 0.9.2 --locked
@@ -105,6 +127,9 @@ if [ ! -f "$HOME/.local/share/offckb-nodejs/devnet/specs/xudt" ]; then
 fi
 
 # 6. JavaScript / TypeScript workspace dependencies
+if [ -f "capstone/src/pnpm-lock.yaml" ]; then
+  pnpm --dir capstone/src install --frozen-lockfile
+fi
 if [ -f "week-5/src/simple-lock/pnpm-lock.yaml" ]; then
   pnpm --dir week-5/src/simple-lock install --frozen-lockfile --ignore-scripts
 fi
