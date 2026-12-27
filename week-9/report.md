@@ -2,8 +2,6 @@
 
 Capstone: **CKB Autopay Vault**. A subscriber funds a cell once. A Lock Script then lets anyone collect exactly `amount` for one fixed provider, at most once per `period`, and the owner can take the rest back at any time.
 
-The Week 9 code was committed on 2026-12-09, ahead of schedule ([`d31971b`](https://github.com/lvh1012/CKBuilder/commit/d31971b)). The repository has moved on since, so the numbers below refer to that commit unless stated otherwise.
-
 ## Completed
 
 - Design:
