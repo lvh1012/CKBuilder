@@ -120,11 +120,11 @@ sequenceDiagram
     participant Node as "CKB L1"
     participant API as "Demo API (HTTP 402)"
 
-    Note over Owner: "Check tip - Bp <= G; warn if Bt - Bp > G (access gap = Bt - Bp - G blocks)"
+    Note over Owner: "Check tip - Bp <= G, warn if Bt - Bp > G (access gap = Bt - Bp - G blocks)"
     Owner->>Node: "Owner Mode tx: spend Vault + plain-CKB owner_lock input (+ xUDT input)"
     Node-->>Owner: "New Vault cell committed at Bt (relative since clock restarts at Bt)"
     Note over API: "Demo API searches tx history (desc), NOT live vault cell"
-    Note over API: "Access stays valid until Bp + N + G; top-up itself buys no extra access"
+    Note over API: "Access stays valid until Bp + N + G, top-up itself buys no extra access"
 ```
 
 ### 4.5 Flow 5 — `close` (Permissionless Depleted-Vault Cleanup)
