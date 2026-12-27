@@ -1,63 +1,52 @@
-# Week 9 — 2026-12-27
+# Week 9
 
-Capstone: **CKB Autopay Vault**. A subscriber funds a cell once. A Lock Script then lets anyone collect exactly `amount` for one fixed provider, at most once per `period`, and the owner can take the rest back at any time.
+Capstone **CKB Autopay Vault**: a subscriber funds a cell once; a Lock Script lets anyone collect exactly `amount` for one fixed provider, at most once per `period`; the owner can take the rest back at any time.
 
 ## Completed
 
-- Design:
-  - [System Design](../capstone/src/Capstone%20System%20Design.en.md): architecture (§3.1) and cell design (§4)
-  - [design.md](../capstone/src/docs/design.md): the flows (create, collect, cancel, top-up, close), threat model, decision-to-test map
-  - [vault.mol](../capstone/src/schema/vault.mol): the 88-byte config, one schema that generates both Rust and TypeScript
-- Code, the skeleton in [capstone/src](../capstone/src/):
-  - [vault-core](../capstone/src/contracts/vault-core/): the validation rules as pure `no_std` functions, 139 tests
-  - [autopay-vault-lock](../capstone/src/contracts/autopay-vault-lock/): a stub Lock that only checks that `args` are a valid config; full enforcement is Week 10
-  - [tests](../capstone/src/tests/): `ckb-testtool` harness, 4 tests
-  - [sdk](../capstone/src/packages/sdk/): TypeScript codec for the config, 16 tests
-  - `app/`, `keeper/`, `demo-api/`: empty TypeScript packages for Weeks 10–11
-  - [CI](../.github/workflows/capstone-ci.yml) (schema drift, build, tests, clippy, format, mutation testing) and [Dependabot](../.github/dependabot.yml)
+- Design: [System Design](https://github.com/lvh1012/CKBuilder/blob/d31971b/capstone/src/Capstone%20System%20Design.en.md), [design.md](https://github.com/lvh1012/CKBuilder/blob/9095e21/capstone/src/docs/design.md) (flows, threat model), Molecule [schema](https://github.com/lvh1012/CKBuilder/blob/d31971b/capstone/src/schema/vault.mol)
+- Code: validation rules as pure `no_std` functions ([vault-core](https://github.com/lvh1012/CKBuilder/tree/d31971b/capstone/src/contracts/vault-core)), a TypeScript config codec, a `ckb-testtool` harness, CI
+- **Not yet enforced on-chain:** the Lock is a stub that only validates `args`; enforcement is Week 10.
 
 ## Key learnings
 
-1. **The chain only verifies; everything else only builds transactions.** The roles in the design:
+1. **Autopay needs no delegated key.** With the rules in a Lock Script, anyone can send a due `collect`, so the keeper only has to stay online, and the `type` slot stays free for xUDT. Fiber does not fit: the payer's node takes part in every payment, and my payer is offline.
 
-   | Part | Does | Must be trusted to |
-   |------|------|--------------------|
-   | Lock Script | enforces amount, period, recipient, one vault per `collect` or `close`, owner exit | nothing, it is the rule |
-   | Keeper | sends `collect` and `close` when due, no signature needed | stay online |
-   | Demo API | answers HTTP 402, opens after checking the payment on L1 | grant the access paid for |
-   | SDK and UI | build the transactions the owner signs | show the offer honestly |
+2. **A relative `since` is a minimum gap, not a calendar.** Each collect creates a new cell and restarts the clock, so a keeper three periods late gets one charge, not three. A top-up restarts it too: a subscriber who tops up every `period − 1` blocks prevents every later collect. Access must therefore follow a committed payment, never the mere existence of a vault.
 
-   - I chose a Lock Script, not a Type Script: the input's `since` is the timer, and the `type` slot stays free, so the vault can hold xUDT.
-   - The config is in `lock.args`: `provider_lock_hash` (32) ‖ `owner_lock_hash` (32) ‖ `amount` (`u128`) ‖ `period_since` (`u64`). A CKB vault occupies **129 CKB** (8 + 32 + 1 + 88); an xUDT vault 210 or 214 CKB (32- or 36-byte token `args`).
+3. **xUDT rejects minting but allows burning.** Checking what the provider receives is not enough; the Lock must also check what remains in the vault.
 
-2. **A relative `since` is a minimum gap, not a calendar.**
-   - Every collect creates a new vault cell, so the clock restarts when it is committed. A keeper that is three periods late gets one charge, not three.
-
-3. **Why not Fiber or an existing Script?**
-   - **Fiber** moves repeated payments off-chain with signed updates exchanged between channel peers, so the payer's node takes part in each payment. That suits per-request micropayments. My case is a payer who is offline, so Fiber is not in the MVP.
-   - **`time-lock`** (ckb-proxy-locks) takes a required lock hash and a `since`. It controls *when*, not *how much*, *to whom*, or what must stay in the vault.
-   - **CadencePay** (same cohort) enforces a subscription with a Type Script. I differ with a Lock Script, xUDT in the core, and payouts that must not carry an unexpected type or data.
-
-4. **xUDT and SSRI decide what the vault can hold and show.**
-   - xUDT data is a `u128` amount plus optional extension data. The vault collects only from cells of exactly 16 bytes, so tokens whose extensions need per-cell data are out of scope.
-   - xUDT allows burning. With the real binary ([spike](../capstone/src/docs/spikes/xudt-vault/)), 1000 → 900 + 50 passes and 1000 → 900 + 200 fails (−52), so the Lock has to check the remaining balance itself.
-   - The xUDT layout has no symbol or decimals. SSRI adds them as methods a Script runs off-chain (`UDT.decimals`). My vault stores base units and does not depend on SSRI.
-
-5. **A pure core makes testing cheap, but a 100% mutation score has holes.**
-   - `vault-core` is the same crate on RISC-V and on the host: 86 mutants in 43 s in CI, 84 caught, 2 unviable, none missed.
-   - `cargo-mutants` turns `>=` into `<`, never into `>`, and it left `saturating_sub` and the data-length `match` arms alone, so the score does not prove cases such as "balance equals amount". Those rest on hand-written boundary tests.
-   - A negative `since` test must put the same bad flags on `period_since` and on the input, or the flag comparison rejects first and hides the check under test.
-
-6. **Boundary cases from the review before the commit:**
-   - Node's `Buffer.slice()` returns a view, not a copy. `.slice().buffer` handed `moleculec-es` the whole shared pool, and a 40-byte view of an 88-byte buffer passed the length check. The codec now copies the bytes.
-   - Reading a `Script` header without the heap must check that its declared size equals the real length (at least 53 bytes).
-   - A vault with junk data but enough balance can be neither collected nor closed by a third party; only the owner recovers it. The two modes must never overlap.
+4. **Zero missed mutants does not prove the boundaries.** `cargo-mutants` turns `>=` into `<`, never into `>`, and leaves `saturating_sub` alone, so "balance equals amount" needs hand-written tests. A negative test can also pass for the wrong reason: with bad `since` flags on `period_since` only, the flag comparison with the input still returns `BadSince` after the check under test is deleted. Put the same bad flags on both.
 
 ## Evidence
 
-| # | Step | Command / action | Result | Evidence |
-|---|------|------------------|--------|----------|
-| 1 | Architecture | Exported from the Mermaid source of [System Design §3.1](https://github.com/lvh1012/CKBuilder/blob/d31971b/capstone/src/Capstone%20System%20Design.en.md#31-system-architecture-diagram) | Client, provider services and CKB L1, each with its trust boundary | [arch-diagram.png](imgs/arch-diagram.png) |
-| 2 | Transaction flows | Exported from the Mermaid source of [design.md §4](https://github.com/lvh1012/CKBuilder/blob/d31971b/capstone/src/docs/design.md#4-protocol-flows-mermaid-diagrams) | Create; update (collect, top-up); destroy (cancel, close). The top-up diagram needed a syntax fix on 2026-12-27 | [create](imgs/flow-1-create.png), [collect](imgs/flow-2-collect.png), [cancel](imgs/flow-3-cancel.png), [top-up](imgs/flow-4-top-up.png), [close](imgs/flow-5-close.png) |
-| 3 | CI is green | [Actions run 48349134831](https://github.com/lvh1012/CKBuilder/actions/runs/48349134831) | 2026-12-09, commit `d31971b`: both jobs succeeded | [ci-green.png](imgs/ci-green.png) |
-| 4 | CI: tests and mutation testing | [Log of the Rust job](https://github.com/lvh1012/CKBuilder/actions/runs/48349134831/job/148464459311) | Every step passed. The log reports: schema check passed; 4 + 139 tests passed; 86 mutants tested: 84 caught, 2 unviable | [ci-rust.png](imgs/ci-rust.png) |
+Code links are pinned to `d31971b`, the Week 9 code; `main` has since moved on. `design.md` links point to `9095e21`, a later revision in which every diagram renders.
+
+| Check | Where |
+|-------|-------|
+| CI green on `d31971b` | [Actions run](https://github.com/lvh1012/CKBuilder/actions/runs/48349134831), [ci-green.png](imgs/ci-green.png), Log A |
+| Learning 1 | [design.md §2](https://github.com/lvh1012/CKBuilder/blob/9095e21/capstone/src/docs/design.md#2-why-not-a-plain-ckb-transfer-or-a-session-key) |
+| Learning 2 | [Threat model: top-up clock reset](https://github.com/lvh1012/CKBuilder/blob/9095e21/capstone/src/docs/design.md?plain=1#L160) |
+| Learning 3 | Log B, [spike test](https://github.com/lvh1012/CKBuilder/blob/d31971b/capstone/src/docs/spikes/xudt-vault/src/lib.rs#L73-L84) |
+| Learning 4 | Balance equals amount: [CKB](https://github.com/lvh1012/CKBuilder/blob/d31971b/capstone/src/contracts/vault-core/tests/vault_core_tests.rs#L943), [xUDT](https://github.com/lvh1012/CKBuilder/blob/d31971b/capstone/src/contracts/vault-core/tests/vault_core_tests.rs#L1014); [bad `since` on both sides](https://github.com/lvh1012/CKBuilder/blob/d31971b/capstone/src/contracts/vault-core/tests/vault_core_tests.rs#L522) |
+| Architecture and trust zones | [arch-diagram.png](imgs/arch-diagram.png) |
+| Transaction flows | [create](imgs/flow-1-create.png), [collect](imgs/flow-2-collect.png), [cancel](imgs/flow-3-cancel.png), [top-up](imgs/flow-4-top-up.png), [close](imgs/flow-5-close.png) |
+
+**Log A** — CI, excerpts from the [Rust](https://github.com/lvh1012/CKBuilder/actions/runs/48349134831/job/148464459311) and [TypeScript](https://github.com/lvh1012/CKBuilder/actions/runs/48349134831/job/148464458616) jobs (`#` comments added):
+
+```text
+Schema check passed: generated artifacts match schema/vault.mol
+test result: ok. 4 passed; 0 failed      # ckb-testtool
+test result: ok. 139 passed; 0 failed    # vault-core
+86 mutants tested in 43s: 84 caught, 2 unviable
+# tests 16, # pass 16, # fail 0          # TypeScript
+```
+
+**Log B** — real xUDT binary ([fixture](https://github.com/lvh1012/CKBuilder/blob/e3e893d/capstone/src/tests/fixtures/xudt), same code hash as mainnet xUDT), run with the `d31971b` spike; `Ok(n)` is cycles:
+
+```text
+$ XUDT_BIN=<fixture> cargo test --lib t:: -- --nocapture --test-threads=1
+xUDT 1000 -> 900 + 50 (burn 50): Ok(21752)
+xUDT 1000 -> 900 + 100: Ok(21752)
+xUDT 1000 -> 900 + 200 (mint 100): Err(… error code -52 …)
+```
