@@ -11,7 +11,7 @@
     "@ckb-ccc/shell": "1.4.0"
   },
   "devDependencies": {
-    "@types/node": "^22.15.0"
+    "@types/node": "^26.6.12"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
